@@ -10,14 +10,19 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.AbstractCollection;
 import java.util.AbstractList;
+import java.util.AbstractSet;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.SortedSet;
 import java.util.TreeSet;
 
 import org.junit.jupiter.api.Nested;
@@ -81,7 +86,7 @@ public class SelectionTest extends TestBase {
 
         @Test
         void testLivePropertySnapshotsUseIteratorEvenWhenReportedEmpty() {
-            final Set<String> names = new java.util.AbstractSet<>() {
+            final Set<String> names = new AbstractSet<>() {
                 @Override
                 public Iterator<String> iterator() {
                     return List.of("firstName").iterator();
@@ -147,10 +152,10 @@ public class SelectionTest extends TestBase {
         void testDisappearingIncludedPropertiesNormalizeToNull() {
             final Selection withNullAliases = Selection.builder(Account.class).build();
             // Live collection reporting non-zero size() while iterating empty still normalizes to null.
-            final java.util.Collection<String> disappearingIncluded = new java.util.AbstractCollection<>() {
+            final Collection<String> disappearingIncluded = new AbstractCollection<>() {
                 @Override
-                public java.util.Iterator<String> iterator() {
-                    return java.util.Collections.emptyIterator();
+                public Iterator<String> iterator() {
+                    return Collections.emptyIterator();
                 }
 
                 @Override
@@ -167,10 +172,10 @@ public class SelectionTest extends TestBase {
         void testDisappearingExcludedSetsAndSortedSetsEqualUnsetExclusions() {
             final Selection unset = Selection.builder(Account.class).build();
             // Disappearing Set (size() == 1, iterator() empty) normalizes excludedPropNames to null.
-            final Set<String> disappearingSet = new java.util.AbstractSet<>() {
+            final Set<String> disappearingSet = new AbstractSet<>() {
                 @Override
                 public Iterator<String> iterator() {
-                    return java.util.Collections.emptyIterator();
+                    return Collections.emptyIterator();
                 }
 
                 @Override
@@ -202,7 +207,7 @@ public class SelectionTest extends TestBase {
         @Test
         void testChangingExcludedSetsAreReadOnceAndKeepTheirComparator() {
             // Mutable Set / SortedSet whose elements change after first read is snapshotted once.
-            final Set<String> changingSet = new java.util.AbstractSet<>() {
+            final Set<String> changingSet = new AbstractSet<>() {
                 private int reads;
 
                 @Override
@@ -254,7 +259,7 @@ public class SelectionTest extends TestBase {
         @Test
         void testExcludedSetComparatorFailuresBecomeIllegalArguments() {
             // Custom SortedSet whose comparator throws NullPointerException or ClassCastException during snapshot
-            final java.util.SortedSet<String> npeSortedSet = new TreeSet<>((a, b) -> {
+            final SortedSet<String> npeSortedSet = new TreeSet<>((a, b) -> {
                 if (a == null || b == null) {
                     throw new NullPointerException("null not allowed");
                 }
@@ -267,7 +272,7 @@ public class SelectionTest extends TestBase {
             };
             assertThrows(IllegalArgumentException.class, () -> Selection.builder(Account.class).excludedPropNames(npeSortedSet).build());
 
-            final java.util.SortedSet<String> cceSortedSet = new TreeSet<>((a, b) -> {
+            final SortedSet<String> cceSortedSet = new TreeSet<>((a, b) -> {
                 throw new ClassCastException("incompatible");
             }) {
                 @Override
@@ -337,11 +342,11 @@ public class SelectionTest extends TestBase {
         void testBuilderMethodsChainOnBuilder() {
             final Selection.SelectionBuilder builder = Selection.builder(Account.class);
 
-            assertTrue(builder == builder.tableAlias("a"));
-            assertTrue(builder == builder.classAlias("account"));
-            assertTrue(builder == builder.includeSubEntityProperties(true));
-            assertTrue(builder == builder.includedPropNames(List.of("id")));
-            assertTrue(builder == builder.excludedPropNames(Set.of("status")));
+            assertSame(builder, builder.tableAlias("a"));
+            assertSame(builder, builder.classAlias("account"));
+            assertSame(builder, builder.includeSubEntityProperties(true));
+            assertSame(builder, builder.includedPropNames(List.of("id")));
+            assertSame(builder, builder.excludedPropNames(Set.of("status")));
         }
 
         // ToBuilder() copies every attribute, so a selection differing in one attribute needs no restating of the others.
@@ -457,24 +462,6 @@ public class SelectionTest extends TestBase {
             }
         }
 
-        @Test
-        void testUnsetExcludedPropNamesAreEqual() {
-            final Selection first = Selection.builder(Account.class).build();
-            final Selection second = Selection.builder(Account.class).build();
-
-            assertEquals(first, second);
-            assertEquals(first.hashCode(), second.hashCode());
-        }
-
-        @Test
-        void testExcludedPropNamesNullDoesNotEqualASet() {
-            final Selection unset = Selection.builder(Account.class).build();
-            final Selection excluded = Selection.builder(Account.class).excludedPropNames(Set.of("status")).build();
-
-            assertNotEquals(unset, excluded);
-            assertNotEquals(excluded, unset);
-        }
-
         // Keeping a sorted set's comparator made equals asymmetric: a case-insensitive {"FIRSTNAME"} equaled a hash
         // set {"firstName"} (TreeSet.equals asks the tree), but not the other way round, and their hash codes differed.
         @Test
@@ -519,6 +506,18 @@ public class SelectionTest extends TestBase {
 
             assertNotEquals(smaller, larger);
             assertNotEquals(larger, smaller);
+        }
+
+        @Test
+        void testSelectionExcludedNamesTreatsNullAsIdentity() {
+            final Selection bare = Selection.builder(Account.class).build();
+            final Selection alsoBare = Selection.builder(Account.class).build();
+            final Selection excluded = Selection.builder(Account.class).excludedPropNames(Set.of("gui")).build();
+
+            assertEquals(bare, alsoBare);
+            assertEquals(bare.hashCode(), alsoBare.hashCode());
+            assertNotEquals(bare, excluded);
+            assertNotEquals(excluded, bare);
         }
 
         @Test
@@ -649,7 +648,7 @@ public class SelectionTest extends TestBase {
                 final String alias = "a" + separator + "b";
                 assertThrows(IllegalArgumentException.class, () -> PSC.selectFrom(base.toBuilder().tableAlias(alias).build()));
                 assertThrows(IllegalArgumentException.class, () -> PSC.select(base.toBuilder().classAlias(alias).build()));
-                assertThrows(IllegalArgumentException.class, () -> PSC.select(java.util.Map.of("id", alias)));
+                assertThrows(IllegalArgumentException.class, () -> PSC.select(Map.of("id", alias)));
                 assertThrows(IllegalArgumentException.class, () -> QueryUtil.normalizeTableAlias("[" + alias + "]"));
             }
 

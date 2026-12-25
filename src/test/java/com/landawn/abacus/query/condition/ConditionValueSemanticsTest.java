@@ -13,8 +13,10 @@ import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 
+import com.landawn.abacus.TestBase;
+
 /** Equality, literal rendering and binding order for composite condition values. */
-class ConditionValueSemanticsTest {
+class ConditionValueSemanticsTest extends TestBase {
 
     @Test
     void testArrayElementsDistinguishNullFromDatesAndContainers() {

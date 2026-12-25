@@ -4,6 +4,8 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -41,8 +43,9 @@ class ConditionValuesTest extends TestBase {
         assertTrue(System.nanoTime() - start < 2_000_000_000L);
 
         // The snapshot keeps the input's sharing but never shares an array with the caller.
-        assertTrue(exposed[0] == exposed[1]);
-        assertTrue(exposed != current && exposed[0] != current[0]);
+        assertSame(exposed[0], exposed[1]);
+        assertNotSame(current, exposed);
+        assertNotSame(current[0], exposed[0]);
 
         // Mutating the caller's leaf afterwards must not change the condition.
         Object[] leaf = current;
@@ -69,13 +72,13 @@ class ConditionValuesTest extends TestBase {
         // One primitive array repeated in every slot is copied once, not once per slot.
         final int[] big = new int[10_000];
         final Object[] slots = new Object[1_000];
-        java.util.Arrays.fill(slots, big);
+        Arrays.fill(slots, big);
 
         final long start = System.nanoTime();
         final Equal equal = new Equal("x", slots);
         final Object[] exposed = (Object[]) equal.propValue();
-        assertTrue(exposed[0] == exposed[slots.length - 1]);
-        assertTrue(exposed[0] != big);
+        assertSame(exposed[0], exposed[slots.length - 1]);
+        assertNotSame(big, exposed[0]);
         assertEquals(equal, new Equal("x", slots));
         assertEquals(equal.hashCode(), new Equal("x", slots).hashCode());
         assertTrue(System.nanoTime() - start < 2_000_000_000L);
@@ -87,7 +90,7 @@ class ConditionValuesTest extends TestBase {
     @Test
     void testSnapshotCopiesNestedStringArraysBesideMutableDates() {
         final String[] nested = { "a", "b" };
-        final Equal arrayEq = new Equal("arr", new Object[] { nested, new java.util.Date(1000L) });
+        final Equal arrayEq = new Equal("arr", new Object[] { nested, new Date(1000L) });
         nested[0] = "mutated";
         assertEquals("a", ((String[]) ((Object[]) arrayEq.propValue())[0])[0]);
     }
@@ -117,8 +120,8 @@ class ConditionValuesTest extends TestBase {
 
         // The memoized hash is still Arrays.deepHashCode (checked on a depth small enough to expand).
         final Object[] small = diamond(4, 1, new int[] { 5, 6 });
-        assertEquals(java.util.Arrays.deepHashCode(small), ConditionValues.hash(small, 0, false));
-        assertEquals(java.util.Arrays.deepHashCode(small), ConditionValues.hash(new Equal("x", small).propValue(), 0, false));
+        assertEquals(Arrays.deepHashCode(small), ConditionValues.hash(small, 0, false));
+        assertEquals(Arrays.deepHashCode(small), ConditionValues.hash(new Equal("x", small).propValue(), 0, false));
         assertTrue(ConditionValues.same(small, diamond(4, 1, new int[] { 5, 6 }), 0, false));
     }
 
@@ -144,12 +147,12 @@ class ConditionValuesTest extends TestBase {
             bytes[size - 1] = 1;
             final Object[] shared = { bytes, null, bytes };
             final Object[] distinct = { bytes.clone(), null, bytes.clone() };
-            assertEquals(java.util.Arrays.deepHashCode(shared), ConditionValues.hash(shared, 0, false));
+            assertEquals(Arrays.deepHashCode(shared), ConditionValues.hash(shared, 0, false));
             assertEquals(ConditionValues.hash(shared, 0, false), ConditionValues.hash(distinct, 0, false));
             assertTrue(ConditionValues.same(shared, distinct, 0, false));
             assertTrue(ConditionValues.same(distinct, shared, 0, false));
             final Object[] nested = { bytes, shared, distinct };
-            assertEquals(java.util.Arrays.deepHashCode(nested), ConditionValues.hash(nested, 0, false));
+            assertEquals(Arrays.deepHashCode(nested), ConditionValues.hash(nested, 0, false));
             assertTrue(ConditionValues.same(nested, new Object[] { bytes.clone(), distinct, shared }, 0, false));
             ((byte[]) distinct[2])[size - 1]++;
             assertFalse(ConditionValues.same(shared, distinct, 0, false));
@@ -173,7 +176,7 @@ class ConditionValuesTest extends TestBase {
             final Equal right = new Equal("a", distinct);
             assertTrue(ConditionValues.copyArray(shared).shared());
             assertFalse(ConditionValues.copyArray(distinct).shared());
-            assertEquals(java.util.Arrays.deepHashCode(distinct), ConditionValues.hash(distinct, 0, false));
+            assertEquals(Arrays.deepHashCode(distinct), ConditionValues.hash(distinct, 0, false));
             assertEquals(left.hashCode(), right.hashCode());
             assertEquals(left, right);
             assertEquals(right, left);

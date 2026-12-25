@@ -4,14 +4,16 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.LocalDate;
 import java.util.Date;
 import java.util.List;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -36,88 +38,51 @@ public class LessThanOrEqualTest extends TestBase {
     }
 
     @Test
-    void testConstructorWithDate() {
-        Date date = new Date(1_700_000_000_000L);
-        LessThanOrEqual condition = new LessThanOrEqual("submit_date", date);
-
-        assertNotNull(condition);
-        assertEquals("submit_date", condition.propName());
-        assertEquals(date, condition.propValue());
+    void testConstructorRejectsNullValue() {
+        // `field <= null` is no longer renderable: the constructor rejects the null RHS with a pointed message.
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new LessThanOrEqual("field", null));
+        assertEquals("propValue must not be null for <=; use an IS NULL/IS NOT NULL condition instead", ex.getMessage());
     }
 
-    @Test
-    void testConstructorWithDouble() {
-        LessThanOrEqual condition = new LessThanOrEqual("price", 99.99);
+    @ParameterizedTest(name = "[{index}] {0} <= {1}")
+    @MethodSource("typedValueCases")
+    void testConstructorWithTypedValues(final String propName, final Object value) {
+        LessThanOrEqual condition = new LessThanOrEqual(propName, value);
 
         assertNotNull(condition);
-        assertEquals("price", condition.propName());
-        assertEquals(99.99, condition.propValue());
-    }
-
-    @Test
-    void testConstructorWithLocalDate() {
-        LocalDate date = LocalDate.now();
-        LessThanOrEqual condition = new LessThanOrEqual("order_date", date);
-
-        assertNotNull(condition);
-        assertEquals("order_date", condition.propName());
-        assertEquals(date, condition.propValue());
-    }
-
-    @Test
-    void testConstructorWithNumber() {
-        LessThanOrEqual condition = new LessThanOrEqual("age", 18);
-
-        assertNotNull(condition);
-        assertEquals("age", condition.propName());
+        assertEquals(propName, condition.propName());
         assertEquals(Operator.LESS_THAN_OR_EQUAL, condition.operator());
-        assertEquals(18, (Integer) condition.propValue());
+        assertEquals(value, condition.propValue());
     }
 
     @Test
-    void testConstructorWithString() {
-        LessThanOrEqual condition = new LessThanOrEqual("name", "Z");
-
-        assertNotNull(condition);
-        assertEquals("name", condition.propName());
-        assertEquals("Z", condition.propValue());
-    }
-
-    @Test
-    void testGetOperator() {
+    void testOperator() {
         LessThanOrEqual condition = new LessThanOrEqual("field", "value");
         assertEquals(Operator.LESS_THAN_OR_EQUAL, condition.operator());
     }
 
     @Test
-    void testGetPropName() {
+    void testPropName() {
         LessThanOrEqual condition = new LessThanOrEqual("userName", "John");
         assertEquals("userName", condition.propName());
     }
 
     @Test
-    void testPropValueAs() {
+    void testPropValueAsInteger() {
         LessThanOrEqual condition = new LessThanOrEqual("age", 30);
         Integer value = condition.propValueAs(Integer.class);
         assertEquals(Integer.valueOf(30), value);
     }
 
     @Test
-    void testPropValueAs_String() {
+    void testPropValueAsString() {
         LessThanOrEqual condition = new LessThanOrEqual("name", "Alice");
         String value = condition.propValueAs(String.class);
         assertEquals("Alice", value);
     }
 
     @Test
-    void testWithNullValue() {
-        // `field <= null` is no longer renderable: the constructor rejects the null RHS with a pointed message.
-        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new LessThanOrEqual("field", null));
-        assertEquals("propValue must not be null for <=; use an IS NULL/IS NOT NULL condition instead", ex.getMessage());
-    }
-
-    @Test
-    void testParameters() {
+    void testParametersWithStringValue() {
         LessThanOrEqual condition = new LessThanOrEqual("status", "active");
         List<Object> params = condition.parameters();
         assertEquals(1, params.size());
@@ -125,24 +90,35 @@ public class LessThanOrEqualTest extends TestBase {
     }
 
     @Test
-    void testParameters_MultipleValues() {
+    void testParametersWithIntegerValue() {
         LessThanOrEqual condition = new LessThanOrEqual("count", 42);
         List<Object> params = condition.parameters();
         assertEquals(1, params.size());
         assertEquals(42, (int) params.get(0));
     }
 
+    @ParameterizedTest(name = "[{index}] {0} <= {1} ({2}) -> {3}")
+    @MethodSource("toSqlCases")
+    void testToSqlWithNamingPolicy(final String propName, final Object value, final NamingPolicy policy, final String expectedSql) {
+        LessThanOrEqual condition = new LessThanOrEqual(propName, value);
+        assertEquals(expectedSql, condition.toSql(policy));
+    }
+
     @Test
-    void testRangeQueryScenario() {
+    void testToString() {
+        LessThanOrEqual condition = new LessThanOrEqual("amount", 1000);
+        assertEquals("amount <= 1000", condition.toString());
+    }
+
+    @Test
+    void testToStringRangeQueryScenario() {
         // Common scenario: using LessThanOrEqual as part of a range query
         LessThanOrEqual upperBound = new LessThanOrEqual("salary", 100000);
 
         assertEquals("salary", upperBound.propName());
         assertEquals(100000, (Integer) upperBound.propValue());
         assertEquals(Operator.LESS_THAN_OR_EQUAL, upperBound.operator());
-
-        String result = upperBound.toString();
-        assertTrue(result.contains("salary <= 100000"));
+        assertEquals("salary <= 100000", upperBound.toString());
     }
 
     @Test
@@ -158,50 +134,6 @@ public class LessThanOrEqualTest extends TestBase {
     }
 
     @Test
-    void testToString() {
-        LessThanOrEqual condition = new LessThanOrEqual("amount", 1000);
-        String result = condition.toString();
-
-        assertTrue(result.contains("amount"));
-        assertTrue(result.contains("<="));
-        assertTrue(result.contains("1000"));
-    }
-
-    @Test
-    void testToString_NoArgs() {
-        LessThanOrEqual condition = new LessThanOrEqual("quantity", 100);
-        String result = condition.toString();
-        assertNotNull(result);
-        assertTrue(result.contains("quantity"));
-        assertTrue(result.contains("100"));
-    }
-
-    @Test
-    void testToString_NoChange() {
-        LessThanOrEqual condition = new LessThanOrEqual("userName", "Alice");
-        String result = condition.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(result.contains("userName"));
-        assertTrue(result.contains("Alice"));
-    }
-
-    @Test
-    void testToString_SnakeCase() {
-        LessThanOrEqual condition = new LessThanOrEqual("userName", "Bob");
-        String result = condition.toSql(NamingPolicy.SNAKE_CASE);
-        assertTrue(result.contains("user_name"));
-    }
-
-    @Test
-    void testToStringWithNamingPolicy() {
-        LessThanOrEqual condition = new LessThanOrEqual("totalAmount", 5000);
-        String result = condition.toSql(NamingPolicy.SCREAMING_SNAKE_CASE);
-
-        assertTrue(result.contains("TOTAL_AMOUNT"));
-        assertTrue(result.contains("<="));
-        assertTrue(result.contains("5000"));
-    }
-
-    @Test
     void testHashCode() {
         LessThanOrEqual cond1 = new LessThanOrEqual("age", 25);
         LessThanOrEqual cond2 = new LessThanOrEqual("age", 25);
@@ -209,7 +141,7 @@ public class LessThanOrEqualTest extends TestBase {
     }
 
     @Test
-    void testHashCode_DifferentValues() {
+    void testHashCodeDifferentValues() {
         LessThanOrEqual cond1 = new LessThanOrEqual("age", 25);
         LessThanOrEqual cond2 = new LessThanOrEqual("age", 30);
         assertNotEquals(cond1.hashCode(), cond2.hashCode());
@@ -231,49 +163,10 @@ public class LessThanOrEqualTest extends TestBase {
     }
 
     @Test
-    void testEquals_DifferentClass() {
-        LessThanOrEqual condition = new LessThanOrEqual("field", "value");
-        assertNotEquals(condition, "string");
-    }
-
-    @Test
-    void testEquals_DifferentOperator() {
+    void testEqualsDifferentOperator() {
         LessThanOrEqual lessThanOrEqual = new LessThanOrEqual("field", 40);
         GreaterThanOrEqual greaterThanOrEqual = new GreaterThanOrEqual("field", 40);
         assertNotEquals(lessThanOrEqual, greaterThanOrEqual);
-    }
-
-    @Test
-    void testEquals_DifferentPropName() {
-        LessThanOrEqual cond1 = new LessThanOrEqual("field1", "value");
-        LessThanOrEqual cond2 = new LessThanOrEqual("field2", "value");
-        assertNotEquals(cond1, cond2);
-    }
-
-    @Test
-    void testEquals_DifferentPropValue() {
-        LessThanOrEqual cond1 = new LessThanOrEqual("field", "value1");
-        LessThanOrEqual cond2 = new LessThanOrEqual("field", "value2");
-        assertNotEquals(cond1, cond2);
-    }
-
-    @Test
-    void testEquals_EqualObjects() {
-        LessThanOrEqual cond1 = new LessThanOrEqual("status", "active");
-        LessThanOrEqual cond2 = new LessThanOrEqual("status", "active");
-        assertEquals(cond1, cond2);
-    }
-
-    @Test
-    void testEquals_Null() {
-        LessThanOrEqual condition = new LessThanOrEqual("field", "value");
-        assertNotEquals(null, condition);
-    }
-
-    @Test
-    void testEquals_SameObject() {
-        LessThanOrEqual condition = new LessThanOrEqual("field", "value");
-        assertEquals(condition, condition);
     }
 
     @Test
@@ -289,7 +182,7 @@ public class LessThanOrEqualTest extends TestBase {
         LessThanOrEqual cond1 = new LessThanOrEqual("a", 1);
         LessThanOrEqual cond2 = new LessThanOrEqual("b", 2);
         And result = cond1.and(cond2);
-        assertEquals(Integer.valueOf(2), result.conditions().size());
+        assertEquals(2, result.conditions().size());
     }
 
     @Test
@@ -297,6 +190,17 @@ public class LessThanOrEqualTest extends TestBase {
         LessThanOrEqual cond1 = new LessThanOrEqual("a", 1);
         LessThanOrEqual cond2 = new LessThanOrEqual("b", 2);
         Or result = cond1.or(cond2);
-        assertEquals(Integer.valueOf(2), result.conditions().size());
+        assertEquals(2, result.conditions().size());
+    }
+
+    private static Stream<Arguments> typedValueCases() {
+        return Stream.of(Arguments.of("age", 18), Arguments.of("price", 99.99), Arguments.of("name", "Z"),
+                Arguments.of("submit_date", new Date(1_700_000_000_000L)), Arguments.of("order_date", LocalDate.now()));
+    }
+
+    private static Stream<Arguments> toSqlCases() {
+        return Stream.of(Arguments.of("userName", "Alice", NamingPolicy.NO_CHANGE, "userName <= 'Alice'"),
+                Arguments.of("userName", "Bob", NamingPolicy.SNAKE_CASE, "user_name <= 'Bob'"),
+                Arguments.of("totalAmount", 5000, NamingPolicy.SCREAMING_SNAKE_CASE, "TOTAL_AMOUNT <= 5000"));
     }
 }

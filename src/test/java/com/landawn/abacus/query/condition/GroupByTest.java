@@ -6,12 +6,19 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.AbstractMap;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import com.landawn.abacus.TestBase;
 import com.landawn.abacus.query.Filters;
@@ -102,114 +109,6 @@ public class GroupByTest extends TestBase {
     }
 
     @Test
-    void testConstructorWithMultipleProperties() {
-        GroupBy groupBy = new GroupBy("department", "location", "year");
-        String result = groupBy.toString();
-
-        assertTrue(result.contains("department"));
-        assertTrue(result.contains("location"));
-        assertTrue(result.contains("year"));
-    }
-
-    @Test
-    void testConstructorWithSingleProperty() {
-        GroupBy groupBy = new GroupBy("department");
-
-        assertEquals("GROUP BY department", groupBy.toString());
-        assertEquals(List.of(), groupBy.parameters());
-    }
-
-    @Test
-    void testConstructorWithSinglePropName() {
-        GroupBy groupBy = new GroupBy("category");
-
-        String result = groupBy.toString();
-
-        assertEquals("GROUP BY category", result);
-        assertEquals(List.of(), groupBy.parameters());
-    }
-
-    @Test
-    void testConstructorWithVarArgs() {
-        GroupBy groupBy = new GroupBy("department", "location");
-
-        assertNotNull(groupBy);
-        assertEquals(Operator.GROUP_BY, groupBy.operator());
-        String result = groupBy.toString();
-        assertTrue(result.contains("department"));
-        assertTrue(result.contains("location"));
-    }
-
-    @Test
-    void testConstructorWithCollectionOfOne() {
-        List<String> props = Arrays.asList("singleCol");
-        GroupBy groupBy = new GroupBy(props, SortDirection.DESC);
-
-        assertTrue(groupBy.toString().contains("singleCol"));
-    }
-
-    @Test
-    void testConstructorWithPropertyAndAscDirection() {
-        GroupBy groupBy = new GroupBy("name", SortDirection.ASC);
-        String result = groupBy.toString();
-
-        assertEquals("GROUP BY name ASC", result);
-        assertEquals(List.of(), groupBy.parameters());
-    }
-
-    @Test
-    void testConstructorWithPropertyAndDirection() {
-        GroupBy groupBy = new GroupBy("salary", SortDirection.DESC);
-        String result = groupBy.toString();
-
-        assertEquals("GROUP BY salary DESC", result);
-        assertEquals(List.of(), groupBy.parameters());
-    }
-
-    @Test
-    void testConstructorWithPropNameAndDirection() {
-        GroupBy groupBy = new GroupBy("sales_amount", SortDirection.DESC);
-
-        String result = groupBy.toString();
-
-        assertEquals("GROUP BY sales_amount DESC", result);
-        assertEquals(List.of(), groupBy.parameters());
-    }
-
-    @Test
-    void testConstructorWithCollectionAndDirection() {
-        List<String> props = Arrays.asList("region", "category");
-        GroupBy groupBy = new GroupBy(props, SortDirection.DESC);
-        String result = groupBy.toString();
-
-        assertEquals("GROUP BY region DESC, category DESC", result);
-        assertEquals(List.of(), groupBy.parameters());
-    }
-
-    @Test
-    void testConstructorWithEmptyMap() {
-        Map<String, SortDirection> orders = new LinkedHashMap<>();
-        assertThrows(IllegalArgumentException.class, () -> {
-            new GroupBy(orders);
-        });
-    }
-
-    @Test
-    void testConstructorWithMap() {
-        Map<String, SortDirection> orders = new LinkedHashMap<>();
-        orders.put("department", SortDirection.ASC);
-        orders.put("salary", SortDirection.DESC);
-
-        GroupBy groupBy = new GroupBy(orders);
-        String result = groupBy.toString();
-
-        assertTrue(result.contains("department"));
-        assertTrue(result.contains("salary"));
-        assertTrue(result.contains("ASC"));
-        assertTrue(result.contains("DESC"));
-    }
-
-    @Test
     void testEmptyPropNames() {
         assertThrows(IllegalArgumentException.class, () -> new GroupBy(new String[0]));
     }
@@ -235,15 +134,25 @@ public class GroupByTest extends TestBase {
     }
 
     @Test
-    void testMultipleColumnsFormatting() {
-        GroupBy groupBy = new GroupBy("col1", "col2", "col3", "col4");
-        String result = groupBy.toString();
+    void testMapConstructorRejectsMapEmptyOnIteration() {
+        final Map<String, SortDirection> emptyOnIterate = new AbstractMap<>() {
+            @Override
+            public int size() {
+                return 1;
+            }
 
-        // Should contain all columns
-        assertTrue(result.contains("col1"));
-        assertTrue(result.contains("col2"));
-        assertTrue(result.contains("col3"));
-        assertTrue(result.contains("col4"));
+            @Override
+            public boolean isEmpty() {
+                return false;
+            }
+
+            @Override
+            public Set<Entry<String, SortDirection>> entrySet() {
+                return Collections.emptySet();
+            }
+        };
+
+        assertEquals("groupings must not be empty", assertThrows(IllegalArgumentException.class, () -> new GroupBy(emptyOnIterate)).getMessage());
     }
 
     @Test
@@ -252,20 +161,6 @@ public class GroupByTest extends TestBase {
         assertEquals("GROUP BY dept ASC", new GroupBy("dept /* d */", SortDirection.ASC).toString());
         // A #name (possible SQL Server temporary identifier) is not treated as comment-only by the constructor.
         assertNotNull(new GroupBy("#tmp", "dept"));
-    }
-
-    @Test
-    void testSortDirectionPreservation() {
-        Map<String, SortDirection> orders = new LinkedHashMap<>();
-        orders.put("first", SortDirection.DESC);
-        orders.put("second", SortDirection.ASC);
-        orders.put("third", SortDirection.DESC);
-
-        GroupBy groupBy = new GroupBy(orders);
-        String result = groupBy.toString();
-
-        assertEquals("GROUP BY first DESC, second ASC, third DESC", result);
-        assertEquals(List.of(), groupBy.parameters());
     }
 
     // A keyword-named grouping column is accepted in every position, like the query builders accept it.
@@ -367,20 +262,13 @@ public class GroupByTest extends TestBase {
     }
 
     @Test
-    void testEmptyParameterList() {
-        List<String> props = Arrays.asList("col1", "col2", "col3");
-        GroupBy groupBy = new GroupBy(props, SortDirection.ASC);
-
-        // GroupBy should not have parameters
-        assertEquals(0, groupBy.parameters().size());
-    }
-
-    @Test
     void testParameters() {
         GroupBy groupBy = new GroupBy("department");
-
         assertNotNull(groupBy.parameters());
         assertTrue(groupBy.parameters().isEmpty());
+
+        GroupBy withDirection = new GroupBy(Arrays.asList("col1", "col2", "col3"), SortDirection.ASC);
+        assertTrue(withDirection.parameters().isEmpty());
     }
 
     @Test
@@ -390,30 +278,11 @@ public class GroupByTest extends TestBase {
         assertEquals("GROUP BY coalesce(a, '#,,'), b", Filters.groupBy("coalesce(a, '#,,')", "b").toString());
     }
 
-    @Test
-    void testMultiplePropNamesWithSortDirection() {
-        GroupBy groupBy = new GroupBy(Arrays.asList("col1", "col2", "col3"), SortDirection.ASC);
-        String result = groupBy.toString();
-
-        assertEquals("GROUP BY col1 ASC, col2 ASC, col3 ASC", result);
-        assertEquals(List.of(), groupBy.parameters());
-    }
-
-    @Test
-    void testToString() {
-        GroupBy groupBy = new GroupBy("status");
-        String result = groupBy.toString();
-
-        assertEquals("GROUP BY status", result);
-        assertEquals(List.of(), groupBy.parameters());
-    }
-
-    @Test
-    void testToString_NoArgs() {
-        GroupBy groupBy = new GroupBy("category", "region");
-        String result = groupBy.toString();
-
-        assertEquals("GROUP BY category, region", result);
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("toStringCases")
+    void testToStringAndEmptyParameters(final String description, final GroupBy groupBy, final String expectedSql) {
+        assertEquals(Operator.GROUP_BY, groupBy.operator());
+        assertEquals(expectedSql, groupBy.toString());
         assertEquals(List.of(), groupBy.parameters());
     }
 
@@ -424,58 +293,6 @@ public class GroupByTest extends TestBase {
 
         assertEquals("GROUP BY product_category", result);
         assertEquals(List.of(), groupBy.parameters());
-    }
-
-    @Test
-    void testWithExpression() {
-        GroupBy groupBy = new GroupBy(Filters.expr("YEAR(order_date)"));
-        String result = groupBy.toString();
-
-        assertNotNull(result);
-        assertTrue(result.contains("YEAR") || result.length() > 0);
-    }
-
-    @Test
-    void testWithSingleElementCollection() {
-        List<String> props = Arrays.asList("singleColumn");
-        GroupBy groupBy = new GroupBy(props, SortDirection.ASC);
-
-        String result = groupBy.toString();
-        assertTrue(result.contains("singleColumn"));
-        assertTrue(result.contains("ASC"));
-    }
-
-    @Test
-    void testWithThreeProperties() {
-        Map<String, SortDirection> orders = new LinkedHashMap<>();
-        orders.put("year", SortDirection.DESC);
-        orders.put("month", SortDirection.DESC);
-        orders.put("day", SortDirection.ASC);
-
-        GroupBy groupBy = new GroupBy(orders);
-        String result = groupBy.toString();
-
-        assertTrue(result.contains("year"));
-        assertTrue(result.contains("month"));
-        assertTrue(result.contains("day"));
-
-        final Map<String, SortDirection> emptyOnIterate = new java.util.AbstractMap<>() {
-            @Override
-            public int size() {
-                return 1;
-            }
-
-            @Override
-            public boolean isEmpty() {
-                return false;
-            }
-
-            @Override
-            public java.util.Set<Entry<String, SortDirection>> entrySet() {
-                return java.util.Collections.emptySet();
-            }
-        };
-        assertEquals("groupings must not be empty", assertThrows(IllegalArgumentException.class, () -> new GroupBy(emptyOnIterate)).getMessage());
     }
 
     @Test
@@ -520,5 +337,38 @@ public class GroupByTest extends TestBase {
 
         assertEquals(groupBy1, groupBy2);
         assertNotEquals(groupBy1, groupBy3);
+    }
+
+    private static Stream<Arguments> toStringCases() {
+        Map<String, SortDirection> twoCols = new LinkedHashMap<>();
+        twoCols.put("department", SortDirection.ASC);
+        twoCols.put("salary", SortDirection.DESC);
+
+        Map<String, SortDirection> threeCols = new LinkedHashMap<>();
+        threeCols.put("first", SortDirection.DESC);
+        threeCols.put("second", SortDirection.ASC);
+        threeCols.put("third", SortDirection.DESC);
+
+        Map<String, SortDirection> dateCols = new LinkedHashMap<>();
+        dateCols.put("year", SortDirection.DESC);
+        dateCols.put("month", SortDirection.DESC);
+        dateCols.put("day", SortDirection.ASC);
+
+        return Stream.of(Arguments.of("Single property", new GroupBy("department"), "GROUP BY department"),
+                Arguments.of("Two varargs properties", new GroupBy("department", "location"), "GROUP BY department, location"),
+                Arguments.of("Three varargs properties", new GroupBy("department", "location", "year"), "GROUP BY department, location, year"),
+                Arguments.of("Four varargs properties", new GroupBy("col1", "col2", "col3", "col4"), "GROUP BY col1, col2, col3, col4"),
+                Arguments.of("Single property ASC", new GroupBy("name", SortDirection.ASC), "GROUP BY name ASC"),
+                Arguments.of("Single property DESC", new GroupBy("salary", SortDirection.DESC), "GROUP BY salary DESC"),
+                Arguments.of("Single-element collection ASC", new GroupBy(Arrays.asList("singleColumn"), SortDirection.ASC), "GROUP BY singleColumn ASC"),
+                Arguments.of("Single-element collection DESC", new GroupBy(Arrays.asList("singleCol"), SortDirection.DESC), "GROUP BY singleCol DESC"),
+                Arguments.of("Collection with DESC", new GroupBy(Arrays.asList("region", "category"), SortDirection.DESC),
+                        "GROUP BY region DESC, category DESC"),
+                Arguments.of("Collection with ASC", new GroupBy(Arrays.asList("col1", "col2", "col3"), SortDirection.ASC),
+                        "GROUP BY col1 ASC, col2 ASC, col3 ASC"),
+                Arguments.of("Map with two mixed directions", new GroupBy(twoCols), "GROUP BY department ASC, salary DESC"),
+                Arguments.of("Map preserving three sort directions", new GroupBy(threeCols), "GROUP BY first DESC, second ASC, third DESC"),
+                Arguments.of("Map with year/month/day", new GroupBy(dateCols), "GROUP BY year DESC, month DESC, day ASC"),
+                Arguments.of("Expression condition", new GroupBy(Filters.expr("YEAR(order_date)")), "GROUP BY YEAR(order_date)"));
     }
 }

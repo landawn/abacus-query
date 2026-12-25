@@ -4,13 +4,18 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import com.landawn.abacus.TestBase;
 import com.landawn.abacus.query.Filters;
@@ -35,13 +40,25 @@ public class SomeTest extends TestBase {
     }
 
     @Test
-    void testConstructorWithSubQuery() {
+    void testFactoryWithSubQuery() {
         SubQuery subQuery = Filters.subQuery("SELECT salary FROM employees WHERE role = 'manager'");
         Some some = Filters.some(subQuery);
 
         assertNotNull(some);
         assertEquals(Operator.SOME, some.operator());
         assertEquals(subQuery, some.condition());
+    }
+
+    @Test
+    void testStructuredSubQueryMustProjectOneColumn() {
+        SubQuery scalar = Filters.subQuery("employees", Arrays.asList("salary"), (Condition) null);
+        assertEquals(scalar, new Some(scalar).subQuery());
+
+        SubQuery rowValue = Filters.subQuery("employees", Arrays.asList("salary", "bonus"), (Condition) null);
+        assertThrows(IllegalArgumentException.class, () -> new Some(rowValue));
+
+        // Raw SQL projection arity is intentionally unknown and remains accepted.
+        assertNotNull(new Some(Filters.subQuery("SELECT salary, bonus FROM employees")));
     }
 
     @Test
@@ -84,139 +101,26 @@ public class SomeTest extends TestBase {
         SubQuery retrieved = (SubQuery) condition.condition();
         assertNotNull(retrieved);
         assertEquals(subQuery, retrieved);
+        assertSame(subQuery, condition.subQuery());
     }
 
-    @Test
-    void testParameters() {
-        SubQuery subQuery = Filters.subQuery("products", Arrays.asList("price"), Filters.eq("category", "electronics"));
-        Some some = Filters.some(subQuery);
-
-        assertEquals(subQuery.parameters(), some.parameters());
-        assertEquals(1, some.parameters().size());
-        assertEquals("electronics", some.parameters().get(0));
-    }
-
-    @Test
-    void testParameters_EmptyForRawSQL() {
-        SubQuery subQuery = Filters.subQuery("SELECT price FROM items");
-        Some condition = new Some(subQuery);
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("parameterCases")
+    void testParameters(final String description, final Some condition, final List<Object> expectedParameters) {
         List<Object> params = condition.parameters();
         assertNotNull(params);
-        assertTrue(params.isEmpty());
-    }
-
-    @Test
-    void testParameters_WithConditionParameters() {
-        Condition whereCondition = new Equal("approved", true);
-        SubQuery subQuery = Filters.subQuery("requests", Arrays.asList("amount"), whereCondition);
-        Some condition = new Some(subQuery);
-        List<Object> params = condition.parameters();
-        assertNotNull(params);
-        assertEquals(1, params.size());
-        assertEquals(true, params.get(0));
-    }
-
-    @Test
-    void testParametersWithRawSqlSubQuery() {
-        SubQuery subQuery = Filters.subQuery("SELECT value FROM config");
-        Some some = Filters.some(subQuery);
-
-        assertTrue(some.parameters().isEmpty());
-    }
-
-    @Test
-    void testGreaterThanSomeScenario() {
-        // salary > SOME (SELECT salary FROM employees WHERE role = 'manager')
-        SubQuery subQuery = Filters.subQuery("SELECT salary FROM employees WHERE role = 'manager'");
-        Some condition = new Some(subQuery);
-        String sql = condition.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(sql.contains("SOME"));
-        assertTrue(sql.contains("employees"));
-    }
-
-    @Test
-    void testLessThanSomeScenario() {
-        // price < SOME (SELECT price FROM competitor_products)
-        SubQuery subQuery = Filters.subQuery("SELECT price FROM competitor_products");
-        Some condition = new Some(subQuery);
-        assertNotNull(condition);
-    }
-
-    @Test
-    void testManagerSalaryCheck() {
-        // Find employees earning more than SOME managers
-        Condition whereCondition = new Equal("is_manager", true);
-        SubQuery subQuery = Filters.subQuery("employees", Arrays.asList("salary"), whereCondition);
-        Some condition = new Some(subQuery);
-        assertNotNull(condition);
-    }
-
-    @Test
-    void testSalaryAboveSomeManagerSalaries() {
-        // Find employees earning more than SOME managers
-        SubQuery managerSalaries = Filters.subQuery("SELECT salary FROM employees WHERE role = 'manager'");
-        Some some = Filters.some(managerSalaries);
-
-        // Would be used like: salary > SOME (SELECT salary FROM employees WHERE role = 'manager')
-        assertEquals(Operator.SOME, some.operator());
-        assertEquals(managerSalaries, some.condition());
-    }
-
-    @Test
-    void testPriceBelowSomeCompetitorPrices() {
-        // Find products cheaper than SOME competitor products
-        SubQuery competitorPrices = Filters.subQuery("competitor_products", Arrays.asList("price"), Filters.eq("category", "electronics"));
-        Some some = Filters.some(competitorPrices);
-
-        // Would be used like: price < SOME (SELECT price FROM competitor_products WHERE category = 'electronics')
-        assertEquals(1, some.parameters().size());
-        assertEquals("electronics", some.parameters().get(0));
-    }
-
-    @Test
-    void testProjectCostBelowSomeDepartmentBudgets() {
-        // Find projects that cost less than SOME department's budget
-        SubQuery deptBudgets = Filters.subQuery("departments", Arrays.asList("budget"),
-                Filters.and(Filters.eq("active", true), Filters.gt("fiscal_year", 2023)));
-        Some some = Filters.some(deptBudgets);
-
-        // Would be used like: project_cost < SOME (SELECT budget FROM departments WHERE active = true AND fiscal_year > 2023)
-        assertEquals(2, some.parameters().size());
-    }
-
-    @Test
-    void testProjectCostComparison() {
-        // project_cost < SOME (SELECT budget FROM departments)
-        SubQuery subQuery = Filters.subQuery("SELECT budget FROM departments");
-        Some condition = new Some(subQuery);
-        String sql = condition.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(sql.contains("SOME"));
+        assertEquals(expectedParameters, params);
     }
 
     @Test
     void testSomeVsAnyEquivalence() {
-        // SOME and ANY are functionally equivalent
-        SubQuery subQuery1 = Filters.subQuery("SELECT value FROM table1");
-        SubQuery subQuery2 = Filters.subQuery("SELECT value FROM table1");
+        SubQuery subQuery = Filters.subQuery("SELECT value FROM table1");
+        Some someCondition = new Some(subQuery);
+        Any anyCondition = new Any(subQuery);
 
-        Some someCondition = new Some(subQuery1);
-        Any anyCondition = new Any(subQuery2);
-
-        // Both should work the same way
-        assertNotNull(someCondition);
-        assertNotNull(anyCondition);
-    }
-
-    @Test
-    void testStructuredSubQueryMustProjectOneColumn() {
-        SubQuery scalar = Filters.subQuery("employees", Arrays.asList("salary"), (Condition) null);
-        assertEquals(scalar, new Some(scalar).subQuery());
-
-        SubQuery rowValue = Filters.subQuery("employees", Arrays.asList("salary", "bonus"), (Condition) null);
-        assertThrows(IllegalArgumentException.class, () -> new Some(rowValue));
-
-        // Raw SQL projection arity is intentionally unknown and remains accepted.
-        assertNotNull(new Some(Filters.subQuery("SELECT salary, bonus FROM employees")));
+        assertEquals(Operator.SOME, someCondition.operator());
+        assertEquals(Operator.ANY, anyCondition.operator());
+        assertNotEquals(someCondition, anyCondition);
     }
 
     @Test
@@ -224,64 +128,26 @@ public class SomeTest extends TestBase {
         SubQuery subQuery = Filters.subQuery("SELECT level FROM requirements");
         Some some = Filters.some(subQuery);
 
-        String result = some.toString();
-        assertEquals("SOME (SELECT level FROM requirements)", result);
+        assertEquals("SOME (SELECT level FROM requirements)", some.toString());
     }
 
-    @Test
-    void testToString_NoChange() {
-        SubQuery subQuery = Filters.subQuery("SELECT salary FROM employees WHERE role = 'manager'");
-        Some condition = new Some(subQuery);
-        String result = condition.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(result.contains("SOME"));
-        assertTrue(result.contains("SELECT"));
-    }
-
-    @Test
-    void testToString_WithStructuredQuery() {
-        Condition whereCondition = new GreaterThan("experience", 5);
-        SubQuery subQuery = Filters.subQuery("employees", Arrays.asList("salary"), whereCondition);
-        Some condition = new Some(subQuery);
-        String result = condition.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(result.contains("SOME"));
-        assertTrue(result.contains("SELECT"));
-        assertTrue(result.contains("employees"));
-    }
-
-    @Test
-    void testWithComplexSubQuery() {
-        SubQuery subQuery = Filters.subQuery("departments", Arrays.asList("budget"), Filters.and(Filters.eq("active", true), Filters.gt("year", 2023)));
-        Some some = Filters.some(subQuery);
-
-        assertEquals(subQuery, some.condition());
-        assertEquals(2, some.parameters().size());
-    }
-
-    @Test
-    void testWithMultipleConditions() {
-        And andCondition = new And(Arrays.asList(new Equal("available", true), new GreaterThan("stock", 10)));
-        SubQuery subQuery = Filters.subQuery("products", Arrays.asList("price"), andCondition);
-        Some condition = new Some(subQuery);
-        List<Object> params = condition.parameters();
-        assertEquals(2, params.size());
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("toSqlCases")
+    void testToSql(final String description, final Some condition, final NamingPolicy namingPolicy, final String expectedSql) {
+        assertEquals(expectedSql, condition.toSql(namingPolicy));
     }
 
     @Test
     void testHashCode() {
         SubQuery subQuery1 = Filters.subQuery("SELECT value FROM table1");
         SubQuery subQuery2 = Filters.subQuery("SELECT value FROM table1");
+        SubQuery subQuery3 = Filters.subQuery("SELECT value FROM table2");
         Some cond1 = new Some(subQuery1);
         Some cond2 = new Some(subQuery2);
-        assertEquals(cond1.hashCode(), cond2.hashCode());
-    }
+        Some cond3 = new Some(subQuery3);
 
-    @Test
-    void testHashCode_DifferentSubQueries() {
-        SubQuery subQuery1 = Filters.subQuery("SELECT value FROM table1");
-        SubQuery subQuery2 = Filters.subQuery("SELECT value FROM table2");
-        Some cond1 = new Some(subQuery1);
-        Some cond2 = new Some(subQuery2);
-        assertNotEquals(cond1.hashCode(), cond2.hashCode());
+        assertEquals(cond1.hashCode(), cond2.hashCode());
+        assertNotEquals(cond1.hashCode(), cond3.hashCode());
     }
 
     @Test
@@ -294,49 +160,37 @@ public class SomeTest extends TestBase {
         Some some2 = Filters.some(subQuery2);
         Some some3 = Filters.some(subQuery3);
 
-        assertTrue(some1.equals(some1));
-        assertTrue(some1.equals(some2));
-        assertFalse(some1.equals(some3));
-        assertFalse(some1.equals(null));
-        assertFalse(some1.equals("not a Some"));
+        assertEquals(some1, some1);
+        assertEquals(some1, some2);
+        assertNotEquals(some1, some3);
+        assertNotEquals(some1, null);
+        assertNotEquals(null, some1);
+        assertNotEquals(some1, "not a Some");
     }
 
-    @Test
-    void testEquals_DifferentClass() {
-        SubQuery subQuery = Filters.subQuery("SELECT value FROM table1");
-        Some condition = new Some(subQuery);
-        assertNotEquals(condition, "string");
+    private static Stream<Arguments> parameterCases() {
+        return Stream.of(Arguments.of("Raw SQL via constructor has empty parameters", new Some(Filters.subQuery("SELECT price FROM items")), List.of()),
+                Arguments.of("Raw SQL via factory has empty parameters", Filters.some(Filters.subQuery("SELECT value FROM config")), List.of()),
+                Arguments.of("Single WHERE condition via factory",
+                        Filters.some(Filters.subQuery("products", Arrays.asList("price"), Filters.eq("category", "electronics"))), List.of("electronics")),
+                Arguments.of("Single WHERE condition via constructor",
+                        new Some(Filters.subQuery("requests", Arrays.asList("amount"), new Equal("approved", true))), List.of(true)),
+                Arguments.of("Multiple AND conditions via factory",
+                        Filters.some(Filters.subQuery("departments", Arrays.asList("budget"),
+                                Filters.and(Filters.eq("active", true), Filters.gt("fiscal_year", 2023)))),
+                        List.of(true, 2023)),
+                Arguments.of("Multiple AND conditions via constructor", new Some(Filters.subQuery("products", Arrays.asList("price"),
+                        new And(Arrays.asList(new Equal("available", true), new GreaterThan("stock", 10))))), List.of(true, 10)));
     }
 
-    @Test
-    void testEquals_DifferentSubQueries() {
-        SubQuery subQuery1 = Filters.subQuery("SELECT price FROM products");
-        SubQuery subQuery2 = Filters.subQuery("SELECT cost FROM items");
-        Some cond1 = new Some(subQuery1);
-        Some cond2 = new Some(subQuery2);
-        assertNotEquals(cond1, cond2);
-    }
-
-    @Test
-    void testEquals_EqualObjects() {
-        SubQuery subQuery1 = Filters.subQuery("SELECT salary FROM employees WHERE active = true");
-        SubQuery subQuery2 = Filters.subQuery("SELECT salary FROM employees WHERE active = true");
-        Some cond1 = new Some(subQuery1);
-        Some cond2 = new Some(subQuery2);
-        assertEquals(cond1, cond2);
-    }
-
-    @Test
-    void testEquals_Null() {
-        SubQuery subQuery = Filters.subQuery("SELECT value FROM table1");
-        Some condition = new Some(subQuery);
-        assertNotEquals(null, condition);
-    }
-
-    @Test
-    void testEquals_SameObject() {
-        SubQuery subQuery = Filters.subQuery("SELECT price FROM products");
-        Some condition = new Some(subQuery);
-        assertEquals(condition, condition);
+    private static Stream<Arguments> toSqlCases() {
+        return Stream.of(
+                Arguments.of("Manager salaries NO_CHANGE", new Some(Filters.subQuery("SELECT salary FROM employees WHERE role = 'manager'")),
+                        NamingPolicy.NO_CHANGE, "SOME (SELECT salary FROM employees WHERE role = 'manager')"),
+                Arguments.of("Department budgets NO_CHANGE", new Some(Filters.subQuery("SELECT budget FROM departments")), NamingPolicy.NO_CHANGE,
+                        "SOME (SELECT budget FROM departments)"),
+                Arguments.of("Structured SubQuery NO_CHANGE",
+                        new Some(Filters.subQuery("employees", Arrays.asList("salary"), new GreaterThan("experience", 5))), NamingPolicy.NO_CHANGE,
+                        "SOME (SELECT salary FROM employees WHERE experience > 5)"));
     }
 }

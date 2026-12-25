@@ -13,11 +13,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import com.landawn.abacus.TestBase;
 import com.landawn.abacus.query.Filters;
 import com.landawn.abacus.util.NamingPolicy;
 
 /** The predicate and scalar operand checks shared by condition constructors. */
-class PredicateValidationTest {
+class PredicateValidationTest extends TestBase {
 
     @Test
     void testClassificationIgnoresKeywordsInsideNestedComments() {

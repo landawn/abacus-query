@@ -7,8 +7,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import com.landawn.abacus.TestBase;
 import com.landawn.abacus.query.Filters;
@@ -21,6 +25,16 @@ import com.landawn.abacus.util.NamingPolicy;
 public class HavingTest extends TestBase {
 
     @Test
+    void testConstructorWithCondition() {
+        Equal condition = Filters.eq("COUNT(*)", 5);
+        Having having = new Having(condition);
+
+        assertNotNull(having);
+        assertEquals(Operator.HAVING, having.operator());
+        assertEquals(condition, having.condition());
+    }
+
+    @Test
     void testConstructorWithComplexCondition() {
         Condition innerCondition = Filters.and(Filters.gt("AVG(salary)", 50000), Filters.lt("COUNT(*)", 100));
         Having having = new Having(innerCondition);
@@ -31,25 +45,8 @@ public class HavingTest extends TestBase {
     }
 
     @Test
-    void testConstructorWithCondition() {
-        Equal condition = Filters.eq("COUNT(*)", 5);
-        Having having = new Having(condition);
-
-        assertNotNull(having);
-        assertEquals(Operator.HAVING, having.operator());
-    }
-
-    @Test
     void testConstructorWithNullCondition() {
-        assertThrows(IllegalArgumentException.class, () -> {
-            new Having(null);
-        });
-    }
-
-    @Test
-    void testGetOperator() {
-        Having having = new Having(Filters.gt("COUNT(*)", 0));
-        assertEquals(Operator.HAVING, having.operator());
+        assertThrows(IllegalArgumentException.class, () -> new Having(null));
     }
 
     @Test
@@ -62,70 +59,20 @@ public class HavingTest extends TestBase {
     }
 
     @Test
-    void testWithNullSafeCondition() {
-        Having having = new Having(Filters.isNotNull("COUNT(*)"));
-
-        assertNotNull(having);
-        assertEquals(0, having.parameters().size());
-    }
-
-    @Test
-    void testParameters() {
-        Having having = new Having(Filters.gt("SUM(amount)", 1000));
-
-        assertNotNull(having.parameters());
-        assertEquals(1, having.parameters().size());
-        assertEquals(1000, having.parameters().get(0));
-    }
-
-    @Test
-    void testParametersWithMultipleConditions() {
-        Condition condition = Filters.and(Filters.gt("COUNT(*)", 5), Filters.lt("AVG(price)", 100));
-        Having having = new Having(condition);
-
-        assertEquals(2, having.parameters().size());
-    }
-
-    @Test
-    void testParametersWithMultipleValues() {
-        Condition innerCondition = Filters.between("AVG(price)", 100, 500);
-        Having having = new Having(innerCondition);
-
-        List<Object> params = having.parameters();
-        assertNotNull(params);
-        assertEquals(2, params.size());
-        assertEquals(100, params.get(0));
-        assertEquals(500, params.get(1));
-    }
-
-    @Test
     void testInheritedGetConditionMethod() {
         Equal condition = Filters.eq("COUNT(*)", 5);
         Having having = new Having(condition);
 
-        Condition retrievedCondition = having.condition();
-        assertEquals(condition, retrievedCondition);
+        assertEquals(condition, having.condition());
     }
 
-    @Test
-    void testMultipleAggregatesWithAnd() {
-        Condition condition = Filters.and(Filters.gt("COUNT(*)", 5), Filters.gt("SUM(amount)", 10000), Filters.lt("AVG(price)", 500));
-        Having having = new Having(condition);
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("parameterCases")
+    void testParameters(final String description, final Condition innerCondition, final List<Object> expectedParameters) {
+        Having having = new Having(innerCondition);
 
-        assertEquals(3, having.parameters().size());
-        String result = having.toString();
-        assertTrue(result.contains("COUNT"));
-        assertTrue(result.contains("SUM"));
-        assertTrue(result.contains("AVG"));
-    }
-
-    @Test
-    void testStringRepresentationFormat() {
-        Having having = new Having(Filters.ge("COUNT(*)", 1));
-        String result = having.toSql(NamingPolicy.NO_CHANGE);
-
-        assertTrue(result.startsWith("HAVING"));
-        assertTrue(result.contains(">="));
+        assertNotNull(having.parameters());
+        assertEquals(expectedParameters, having.parameters());
     }
 
     @Test
@@ -139,91 +86,17 @@ public class HavingTest extends TestBase {
         assertThrows(IllegalArgumentException.class, () -> new Having(new Or()));
     }
 
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("toSqlCases")
+    void testToSql(final String description, final Having having, final NamingPolicy namingPolicy, final String expectedSql) {
+        assertEquals(expectedSql, having.toSql(namingPolicy));
+    }
+
     @Test
     void testToString() {
         Having having = new Having(Filters.gt("COUNT(*)", 10));
-        String result = having.toString();
 
-        assertTrue(result.contains("HAVING"));
-        assertTrue(result.contains("COUNT(*)"));
-    }
-
-    @Test
-    void testToString_NoArgs() {
-        Having having = new Having(Filters.gt("SUM(sales)", 50000));
-        String result = having.toString();
-
-        assertTrue(result.contains("HAVING"));
-        assertTrue(result.contains("SUM"));
-    }
-
-    @Test
-    void testToStringWithNamingPolicy() {
-        Having having = new Having(Filters.gt("COUNT(*)", 5));
-        String result = having.toSql(NamingPolicy.SNAKE_CASE);
-
-        assertNotNull(result);
-        assertTrue(result.contains("HAVING"));
-    }
-
-    @Test
-    void testWithAggregateFunction() {
-        Having having = new Having(Filters.gt("MAX(salary)", 100000));
-        String result = having.toSql(NamingPolicy.SNAKE_CASE);
-
-        assertTrue(result.contains("HAVING"));
-        assertTrue(result.contains("max") || result.contains("MAX"));
-    }
-
-    @Test
-    void testWithBetweenCondition() {
-        Having having = new Having(Filters.between("AVG(age)", 25, 40));
-
-        assertEquals(2, having.parameters().size());
-        assertEquals(25, having.parameters().get(0));
-        assertEquals(40, having.parameters().get(1));
-    }
-
-    @Test
-    void testWithComplexCondition() {
-        Condition complex = Filters.and(Filters.gt("COUNT(*)", 10), Filters.between("AVG(salary)", 50000, 100000));
-        Having having = new Having(complex);
-
-        assertNotNull(having);
-        assertEquals(3, having.parameters().size());
-    }
-
-    @Test
-    void testWithExpression() {
-        Having having = new Having(Filters.expr("COUNT(DISTINCT customer_id) > 100"));
-
-        assertNotNull(having);
-        String result = having.toString();
-        assertTrue(result.contains("HAVING"));
-    }
-
-    @Test
-    void testWithIsNull() {
-        Having having = new Having(Filters.isNull("MAX(deletedAt)"));
-        assertEquals(0, having.parameters().size());
-    }
-
-    @Test
-    void testWithMinFunction() {
-        Having having = new Having(Filters.lt("MIN(age)", 18));
-
-        assertNotNull(having);
-        assertEquals(1, having.parameters().size());
-        assertEquals(18, having.parameters().get(0));
-    }
-
-    @Test
-    void testWithOrCondition() {
-        Condition orCondition = Filters.or(Filters.gt("SUM(revenue)", 1000000), Filters.eq("COUNT(*)", 0));
-        Having having = new Having(orCondition);
-
-        String result = having.toString();
-        assertTrue(result.contains("OR"));
+        assertEquals("HAVING COUNT(*) > 10", having.toString());
     }
 
     @Test
@@ -249,23 +122,38 @@ public class HavingTest extends TestBase {
         Having having2 = new Having(Filters.gt("COUNT(*)", 5));
         Having having3 = new Having(Filters.gt("COUNT(*)", 10));
 
+        assertEquals(having1, having1);
         assertEquals(having1, having2);
         assertNotEquals(having1, having3);
-        assertEquals(having1, having1);
+        assertNotEquals(having1, new Where(Filters.gt("COUNT(*)", 5)));
+        assertNotEquals(having1, null);
+        assertNotEquals(null, having1);
     }
 
-    @Test
-    void testEqualsWithDifferentClass() {
-        Having having = new Having(Filters.gt("COUNT(*)", 5));
-        Where where = new Where(Filters.gt("COUNT(*)", 5));
-
-        assertNotEquals(having, where);
+    private static Stream<Arguments> parameterCases() {
+        return Stream.of(Arguments.of("IS NOT NULL has no parameters", Filters.isNotNull("COUNT(*)"), List.of()),
+                Arguments.of("IS NULL has no parameters", Filters.isNull("MAX(deletedAt)"), List.of()),
+                Arguments.of("SUM greater than", Filters.gt("SUM(amount)", 1000), List.of(1000)),
+                Arguments.of("MIN less than", Filters.lt("MIN(age)", 18), List.of(18)),
+                Arguments.of("AND with two conditions", Filters.and(Filters.gt("COUNT(*)", 5), Filters.lt("AVG(price)", 100)), List.of(5, 100)),
+                Arguments.of("BETWEEN aggregate bounds", Filters.between("AVG(price)", 100, 500), List.of(100, 500)),
+                Arguments.of("AND with COUNT and BETWEEN", Filters.and(Filters.gt("COUNT(*)", 10), Filters.between("AVG(salary)", 50000, 100000)),
+                        List.of(10, 50000, 100000)),
+                Arguments.of("Three aggregates with AND",
+                        Filters.and(Filters.gt("COUNT(*)", 5), Filters.gt("SUM(amount)", 10000), Filters.lt("AVG(price)", 500)), List.of(5, 10000, 500)));
     }
 
-    @Test
-    void testEqualsWithNull() {
-        Having having = new Having(Filters.gt("COUNT(*)", 5));
-
-        assertNotEquals(having, null);
+    private static Stream<Arguments> toSqlCases() {
+        return Stream.of(Arguments.of("COUNT >= NO_CHANGE", new Having(Filters.ge("COUNT(*)", 1)), NamingPolicy.NO_CHANGE, "HAVING COUNT(*) >= 1"),
+                Arguments.of("SUM > NO_CHANGE", new Having(Filters.gt("SUM(sales)", 50000)), NamingPolicy.NO_CHANGE, "HAVING SUM(sales) > 50000"),
+                Arguments.of("COUNT > SNAKE_CASE", new Having(Filters.gt("COUNT(*)", 5)), NamingPolicy.SNAKE_CASE, "HAVING COUNT(*) > 5"),
+                Arguments.of("MAX > SNAKE_CASE", new Having(Filters.gt("MAX(salary)", 100000)), NamingPolicy.SNAKE_CASE, "HAVING MAX(salary) > 100000"),
+                Arguments.of("Raw SqlExpression NO_CHANGE", new Having(Filters.expr("COUNT(DISTINCT customer_id) > 100")), NamingPolicy.NO_CHANGE,
+                        "HAVING COUNT(DISTINCT customer_id) > 100"),
+                Arguments.of("OR aggregate condition NO_CHANGE", new Having(Filters.or(Filters.gt("SUM(revenue)", 1000000), Filters.eq("COUNT(*)", 0))),
+                        NamingPolicy.NO_CHANGE, "HAVING ((SUM(revenue) > 1000000) OR (COUNT(*) = 0))"),
+                Arguments.of("AND three aggregates NO_CHANGE",
+                        new Having(Filters.and(Filters.gt("COUNT(*)", 5), Filters.gt("SUM(amount)", 10000), Filters.lt("AVG(price)", 500))),
+                        NamingPolicy.NO_CHANGE, "HAVING ((COUNT(*) > 5) AND (SUM(amount) > 10000) AND (AVG(price) < 500))"));
     }
 }

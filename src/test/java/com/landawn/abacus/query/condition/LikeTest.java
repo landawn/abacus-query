@@ -4,12 +4,14 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -34,102 +36,51 @@ public class LikeTest extends TestBase {
     }
 
     @Test
-    void testConstructorContains() {
-        Like condition = new Like("product_name", "%phone%");
-
-        assertNotNull(condition);
-        assertEquals("product_name", condition.propName());
-        assertEquals("%phone%", condition.propValue());
-    }
-
-    @Test
-    void testConstructorEndsWith() {
-        Like condition = new Like("email", "%@example.com");
-
-        assertNotNull(condition);
-        assertEquals("email", condition.propName());
-        assertEquals("%@example.com", condition.propValue());
-    }
-
-    @Test
-    void testConstructorStartsWith() {
-        Like condition = new Like("name", "John%");
-
-        assertNotNull(condition);
-        assertEquals("name", condition.propName());
-        assertEquals(Operator.LIKE, condition.operator());
-        assertEquals("John%", condition.propValue());
-    }
-
-    @Test
-    void testConstructorWithEscapedCharacters() {
-        Like condition = new Like("path", "%\\_%");
-
-        assertNotNull(condition);
-        assertEquals("path", condition.propName());
-        assertEquals("%\\_%", condition.propValue());
-    }
-
-    @Test
-    void testConstructorWithUnderscore() {
-        Like condition = new Like("word", "A___E");
-
-        assertNotNull(condition);
-        assertEquals("word", condition.propName());
-        assertEquals("A___E", condition.propValue());
-    }
-
-    @Test
-    void testNullPattern() {
+    void testConstructorRejectsNullPattern() {
         // `field LIKE null` is no longer renderable: the constructor rejects the null pattern with a pointed message.
         IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new Like("field", null));
         assertEquals("propValue must not be null for LIKE; use an IS NULL/IS NOT NULL condition instead", ex.getMessage());
     }
 
+    @ParameterizedTest(name = "[{index}] {0} LIKE {1}")
+    @MethodSource("wildcardPatternCases")
+    void testConstructorWithWildcardPatterns(final String propName, final String pattern) {
+        Like condition = new Like(propName, pattern);
+
+        assertNotNull(condition);
+        assertEquals(propName, condition.propName());
+        assertEquals(Operator.LIKE, condition.operator());
+        assertEquals(pattern, condition.propValue());
+    }
+
     @Test
-    void testGetOperator() {
+    void testOperator() {
         Like condition = new Like("field", "value");
         assertEquals(Operator.LIKE, condition.operator());
     }
 
     @Test
-    void testGetPropName() {
+    void testPropName() {
         Like condition = new Like("userName", "John");
         assertEquals("userName", condition.propName());
     }
 
     @Test
-    void testPropValueAs() {
+    void testPropValueAsInteger() {
         Like condition = new Like("age", 30);
         Integer value = condition.propValueAs(Integer.class);
         assertEquals(Integer.valueOf(30), value);
     }
 
     @Test
-    void testPropValueAs_String() {
+    void testPropValueAsString() {
         Like condition = new Like("name", "Alice");
         String value = condition.propValueAs(String.class);
         assertEquals("Alice", value);
     }
 
     @Test
-    void testParameters() {
-        Like condition = new Like("status", "active");
-        List<Object> params = condition.parameters();
-        assertEquals(1, params.size());
-        assertEquals("active", params.get(0));
-    }
-
-    @Test
-    void testParameters_MultipleValues() {
-        Like condition = new Like("count", 42);
-        List<Object> params = condition.parameters();
-        assertEquals(1, params.size());
-        assertEquals(42, (int) params.get(0));
-    }
-
-    @Test
-    void testCaseSensitivePattern() {
+    void testPropValuePreservesCase() {
         // Note: LIKE is typically case-insensitive in many databases,
         // but the pattern itself is preserved as-is
         Like upperCase = new Like("name", "JOHN%");
@@ -142,8 +93,7 @@ public class LikeTest extends TestBase {
     }
 
     @Test
-    void testCommonPatterns() {
-        // Test various common LIKE patterns
+    void testPropValueCommonPatterns() {
         Like startsWith = new Like("title", "The%");
         Like endsWith = new Like("filename", "%.pdf");
         Like contains = new Like("description", "%important%");
@@ -158,87 +108,55 @@ public class LikeTest extends TestBase {
     }
 
     @Test
-    void testEmptyPattern() {
-        Like condition = new Like("field", "");
-
-        assertEquals("", condition.propValue());
-        String result = condition.toString();
-        assertTrue(result.contains("LIKE"));
-        assertTrue(result.contains("''"));
+    void testParametersWithStringValue() {
+        Like condition = new Like("status", "active");
+        List<Object> params = condition.parameters();
+        assertEquals(1, params.size());
+        assertEquals("active", params.get(0));
     }
 
     @Test
-    void testMultipleWildcards() {
-        Like condition = new Like("address", "%Street%Apt%");
-
-        assertEquals("%Street%Apt%", condition.propValue());
-        String result = condition.toString();
-        assertTrue(result.contains("address LIKE '%Street%Apt%'"));
+    void testParametersWithIntegerValue() {
+        Like condition = new Like("count", 42);
+        List<Object> params = condition.parameters();
+        assertEquals(1, params.size());
+        assertEquals(42, (int) params.get(0));
     }
 
-    @Test
-    void testPattercountMatchBetweening_Contains() {
-        Like condition = new Like("description", "%important%");
-        String result = condition.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(result.contains("important"));
+    @ParameterizedTest(name = "[{index}] {0} LIKE {1} -> {2}")
+    @MethodSource("patternMatchingSqlCases")
+    void testToSqlPatternMatching(final String propName, final String pattern, final String expectedSql) {
+        Like condition = new Like(propName, pattern);
+        assertEquals(expectedSql, condition.toSql(NamingPolicy.NO_CHANGE));
     }
 
-    @Test
-    void testPattercountMatchBetweening_EndsWith() {
-        Like condition = new Like("email", "%@example.com");
-        String result = condition.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(result.contains("@example.com"));
-    }
-
-    @Test
-    void testPattercountMatchBetweening_StartsWith() {
-        Like condition = new Like("name", "John%");
-        String result = condition.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(result.contains("John%"));
+    @ParameterizedTest(name = "[{index}] {0} LIKE {1} ({2}) -> {3}")
+    @MethodSource("toSqlNamingPolicyCases")
+    void testToSqlWithNamingPolicy(final String propName, final String pattern, final NamingPolicy policy, final String expectedSql) {
+        Like condition = new Like(propName, pattern);
+        assertEquals(expectedSql, condition.toSql(policy));
     }
 
     @Test
     void testToString() {
         Like condition = new Like("code", "A_B_C");
-        String result = condition.toString();
-
-        assertTrue(result.contains("code"));
-        assertTrue(result.contains("LIKE"));
-        assertTrue(result.contains("A_B_C"));
+        assertEquals("code LIKE 'A_B_C'", condition.toString());
     }
 
     @Test
-    void testToString_NoArgs() {
-        Like condition = new Like("name", "%John%");
-        String result = condition.toString();
-        assertNotNull(result);
-        assertTrue(result.contains("name"));
-        assertTrue(result.contains("John"));
+    void testToStringWithEmptyPattern() {
+        Like condition = new Like("field", "");
+
+        assertEquals("", condition.propValue());
+        assertEquals("field LIKE ''", condition.toString());
     }
 
     @Test
-    void testToString_NoChange() {
-        Like condition = new Like("userName", "Alice");
-        String result = condition.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(result.contains("userName"));
-        assertTrue(result.contains("Alice"));
-    }
+    void testToStringWithMultipleWildcards() {
+        Like condition = new Like("address", "%Street%Apt%");
 
-    @Test
-    void testToString_SnakeCase() {
-        Like condition = new Like("userName", "Bob");
-        String result = condition.toSql(NamingPolicy.SNAKE_CASE);
-        assertTrue(result.contains("user_name"));
-    }
-
-    @Test
-    void testToStringWithNamingPolicy() {
-        Like condition = new Like("firstName", "J%");
-        String result = condition.toSql(NamingPolicy.SCREAMING_SNAKE_CASE);
-
-        assertTrue(result.contains("FIRST_NAME"));
-        assertTrue(result.contains("LIKE"));
-        assertTrue(result.contains("J%"));
+        assertEquals("%Street%Apt%", condition.propValue());
+        assertEquals("address LIKE '%Street%Apt%'", condition.toString());
     }
 
     @Test
@@ -249,7 +167,7 @@ public class LikeTest extends TestBase {
     }
 
     @Test
-    void testHashCode_DifferentValues() {
+    void testHashCodeDifferentValues() {
         Like cond1 = new Like("age", 25);
         Like cond2 = new Like("age", 30);
         assertNotEquals(cond1.hashCode(), cond2.hashCode());
@@ -271,49 +189,10 @@ public class LikeTest extends TestBase {
     }
 
     @Test
-    void testEquals_DifferentClass() {
-        Like condition = new Like("field", "value");
-        assertNotEquals(condition, "string");
-    }
-
-    @Test
-    void testEquals_DifferentOperator() {
+    void testEqualsDifferentOperator() {
         Like like = new Like("field", "%pattern%");
         NotLike notLike = new NotLike("field", "%pattern%");
         assertNotEquals(like, notLike);
-    }
-
-    @Test
-    void testEquals_DifferentPropName() {
-        Like cond1 = new Like("field1", "value");
-        Like cond2 = new Like("field2", "value");
-        assertNotEquals(cond1, cond2);
-    }
-
-    @Test
-    void testEquals_DifferentPropValue() {
-        Like cond1 = new Like("field", "value1");
-        Like cond2 = new Like("field", "value2");
-        assertNotEquals(cond1, cond2);
-    }
-
-    @Test
-    void testEquals_EqualObjects() {
-        Like cond1 = new Like("status", "active");
-        Like cond2 = new Like("status", "active");
-        assertEquals(cond1, cond2);
-    }
-
-    @Test
-    void testEquals_Null() {
-        Like condition = new Like("field", "value");
-        assertNotEquals(null, condition);
-    }
-
-    @Test
-    void testEquals_SameObject() {
-        Like condition = new Like("field", "value");
-        assertEquals(condition, condition);
     }
 
     @Test
@@ -329,7 +208,7 @@ public class LikeTest extends TestBase {
         Like cond1 = new Like("a", 1);
         Like cond2 = new Like("b", 2);
         And result = cond1.and(cond2);
-        assertEquals(Integer.valueOf(2), result.conditions().size());
+        assertEquals(2, result.conditions().size());
     }
 
     @Test
@@ -337,6 +216,22 @@ public class LikeTest extends TestBase {
         Like cond1 = new Like("a", 1);
         Like cond2 = new Like("b", 2);
         Or result = cond1.or(cond2);
-        assertEquals(Integer.valueOf(2), result.conditions().size());
+        assertEquals(2, result.conditions().size());
+    }
+
+    private static Stream<Arguments> wildcardPatternCases() {
+        return Stream.of(Arguments.of("name", "John%"), Arguments.of("email", "%@example.com"), Arguments.of("product_name", "%phone%"),
+                Arguments.of("word", "A___E"), Arguments.of("path", "%\\_%"));
+    }
+
+    private static Stream<Arguments> patternMatchingSqlCases() {
+        return Stream.of(Arguments.of("name", "John%", "name LIKE 'John%'"), Arguments.of("email", "%@example.com", "email LIKE '%@example.com'"),
+                Arguments.of("description", "%important%", "description LIKE '%important%'"));
+    }
+
+    private static Stream<Arguments> toSqlNamingPolicyCases() {
+        return Stream.of(Arguments.of("userName", "Alice", NamingPolicy.NO_CHANGE, "userName LIKE 'Alice'"),
+                Arguments.of("userName", "Bob", NamingPolicy.SNAKE_CASE, "user_name LIKE 'Bob'"),
+                Arguments.of("firstName", "J%", NamingPolicy.SCREAMING_SNAKE_CASE, "FIRST_NAME LIKE 'J%'"));
     }
 }

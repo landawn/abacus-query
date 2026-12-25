@@ -9,6 +9,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import com.landawn.abacus.TestBase;
 import com.landawn.abacus.query.Filters;
@@ -39,6 +42,13 @@ public class IsNotTest extends TestBase {
         assertEquals(unknown, expressionCondition.propValue());
     }
 
+    @ParameterizedTest(name = "[{index}] invalid property name {0}")
+    @NullSource
+    @ValueSource(strings = { "", "   " })
+    void testConstructorRejectsInvalidPropertyNames(final String property) {
+        assertThrows(IllegalArgumentException.class, () -> new IsNot(property, true));
+    }
+
     @Test
     void testConstructorRejectsArbitraryLiteralsAndPredicates() {
         assertThrows(IllegalArgumentException.class, () -> new IsNot("status", "UNKNOWN"));
@@ -55,14 +65,15 @@ public class IsNotTest extends TestBase {
     }
 
     @Test
-    void testConstructorRejectsInvalidPropertyNames() {
-        assertThrows(IllegalArgumentException.class, () -> new IsNot(null, true));
-        assertThrows(IllegalArgumentException.class, () -> new IsNot("", true));
-        assertThrows(IllegalArgumentException.class, () -> new IsNot("   ", true));
+    void testToSqlWithNullRendersKeywordWithoutParameter() {
+        final IsNot condition = new IsNot("deletedAt", null);
+
+        assertEquals("deletedAt IS NOT NULL", condition.toString());
+        assertTrue(condition.parameters().isEmpty());
     }
 
     @Test
-    void testBooleanRendersLiteralAndIsReportedAsParameter() {
+    void testToSqlWithBooleanRendersLiteralWithoutParameter() {
         // `x IS NOT ?` is not valid SQL, so a Boolean is rendered as the TRUE/FALSE keyword and never bound.
         final IsNot condition = new IsNot("enabled", false);
 
@@ -77,7 +88,7 @@ public class IsNotTest extends TestBase {
     }
 
     @Test
-    void testExplicitExpressionRendersVerbatimWithoutParameter() {
+    void testToSqlWithExplicitExpressionRendersVerbatimWithoutParameter() {
         final IsNot condition = new IsNot("status", Filters.expr("UNKNOWN"));
 
         assertEquals("status IS NOT UNKNOWN", condition.toString());
@@ -85,16 +96,8 @@ public class IsNotTest extends TestBase {
     }
 
     @Test
-    void testNamingPolicy() {
+    void testToSqlWithNamingPolicy() {
         assertEquals("first_name IS NOT NULL", new IsNot("firstName", null).toSql(NamingPolicy.SNAKE_CASE));
-    }
-
-    @Test
-    void testNullRendersKeywordAndHasNoParameter() {
-        final IsNot condition = new IsNot("deletedAt", null);
-
-        assertEquals("deletedAt IS NOT NULL", condition.toString());
-        assertTrue(condition.parameters().isEmpty());
     }
 
     @Test

@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.lang.reflect.Field;
 import java.util.AbstractCollection;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -167,12 +168,6 @@ public class SubQueryTest extends TestBase {
         }
 
         @Test
-        void testBuilderSnapshotConstructorRequiresSnapshotFlag() {
-            assertEquals("builderBackedSnapshot must be true",
-                    assertThrows(IllegalArgumentException.class, () -> new SubQuery("SELECT 1", false, null)).getMessage());
-        }
-
-        @Test
         void testBuilderBackedConstructionRequiresExplicitTrustAndSnapshotsBindings() {
             assertThrows(IllegalArgumentException.class, () -> new SubQuery("SELECT 1", false, null));
             assertThrows(IllegalArgumentException.class, () -> new SubQuery(" \u00a0", true, List.of()));
@@ -277,18 +272,6 @@ public class SubQueryTest extends TestBase {
             SubQuery subQuery = Filters.subQuery(TestEntity.class, props, condition);
 
             assertNotNull(subQuery);
-            assertEquals("TestEntity", subQuery.entityName());
-            assertEquals(TestEntity.class, subQuery.entityClass());
-            assertEquals(props, subQuery.selectPropNames());
-            assertNotNull(subQuery.condition());
-        }
-
-        @Test
-        void testConstructorWithEntityClassPropsAndCondition() {
-            List<String> props = Arrays.asList("id", "categoryId");
-            GreaterThan condition = Filters.gt("price", 100);
-            SubQuery subQuery = Filters.subQuery(TestEntity.class, props, condition);
-
             assertEquals("TestEntity", subQuery.entityName());
             assertEquals(TestEntity.class, subQuery.entityClass());
             assertEquals(props, subQuery.selectPropNames());
@@ -437,18 +420,6 @@ public class SubQueryTest extends TestBase {
         void testConstructorWithBlankStringConditionTreatsAsNoCondition() {
             SubQuery subQuery = Filters.subQuery("users", Arrays.asList("id"), "   ");
             assertNull(subQuery.condition());
-        }
-
-        @Test
-        void testConstructorWithEntityPropsAndCondition() {
-            List<String> props = Arrays.asList("id", "email");
-            Equal condition = Filters.eq("active", true);
-            SubQuery subQuery = Filters.subQuery("users", props, condition);
-
-            assertEquals("users", subQuery.entityName());
-            assertEquals(props, subQuery.selectPropNames());
-            assertNotNull(subQuery.condition());
-            assertNull(subQuery.rawSql());
         }
 
         @Test
@@ -1368,6 +1339,87 @@ public class SubQueryTest extends TestBase {
                     Filters.subQuery("u", List.of("ARRAY['C:\\', 'a as b'] AS z"), (Condition) null).toSql(NamingPolicy.NO_CHANGE));
         }
 
+        @ParameterizedTest(name = "[{index}] quoted {0}")
+        @ValueSource(strings = { "\"last,name\"", "'last,name'", "[last,name]", "`last,name`" })
+        void testProjectionPreservesCommasInQuotedNamesBeforeBindings(final String quoted) {
+            final String marker = "#{value, jdbcType=VARCHAR}";
+            final String projection = quoted + ", " + marker;
+            final SubQuery query = new SubQuery("users", projection, null);
+            assertEquals(List.of(quoted, marker), query.selectPropNames());
+            assertEquals(2, AbstractCondition.scanProjectionItems(projection, null));
+            assertEquals("SELECT " + projection + " FROM users", query.toString());
+            assertThrows(IllegalArgumentException.class, () -> new Equal("id", query));
+        }
+
+        @ParameterizedTest(name = "[{index}] content {0}")
+        @ValueSource(strings = { "AS fake", "--" })
+        void testProjectionRetainsNestedCommentsBeforeTheRealAlias(final String content) {
+            final String comment = "/* outer /* inner */ " + content + " */";
+            final String column = "firstName " + comment + " AS realAlias";
+            // In a flat-comment reading the dash comment needs a line end before AS.
+            final String separator = content.equals("--") ? "\n " : " ";
+            assertEquals("SELECT first_name " + comment + separator + "AS realAlias FROM t", new SubQuery("t", column, null).toSql(NamingPolicy.SNAKE_CASE));
+        }
+
+        @ParameterizedTest(name = "EXCLUDE followed by {0}")
+        @ValueSource(strings = { "_private", "\"hidden\"", "[hidden]", "`hidden`" })
+        void testProjectionWildcardExclusionsHaveUnknownWidth(final String column) {
+            final SubQuery allButOne = new SubQuery("users", "TOP 10 * EXCLUDE " + column, null);
+            final InSubQuery comparison = new InSubQuery(List.of("id", "name"), allButOne);
+            assertSame(allButOne, comparison.subQuery());
+            assertEquals("(id, name) IN (SELECT TOP 10 * EXCLUDE " + column + " FROM users)", comparison.toString());
+        }
+
+        @Test
+        void testProjectionCommasInsideSlashCommentsStayOnTheSameLine() {
+            final String projection = "firstName // source, omitted";
+            final SubQuery query = new SubQuery("users", projection, null);
+            assertEquals(List.of(projection), query.selectPropNames());
+            assertEquals("SELECT firstName // source, omitted\n FROM users", query.toString());
+            assertEquals("id = (SELECT first_name // source, omitted\n FROM users)", new Equal("id", query).toSql(NamingPolicy.SNAKE_CASE));
+
+            final SubQuery multiline = new SubQuery("users", projection + "\n, lastName", null);
+            assertEquals("SELECT firstName // source, omitted\n, lastName FROM users", multiline.toString());
+        }
+
+        @ParameterizedTest(name = "[{index}] SQL {0}")
+        @ValueSource(strings = { "'//, text'", "[a//,b]", "id /* //, text */", "id -- //, text" })
+        void testProjectionSeparatesItemsAfterQuotedSlashCommentTokens(final String item) {
+            final SubQuery unambiguous = new SubQuery("users", item + "\n, name", null);
+            assertEquals(List.of(item, "name"), unambiguous.selectPropNames());
+            assertThrows(IllegalArgumentException.class, () -> new Equal("id", unambiguous));
+        }
+
+        @ParameterizedTest(name = "[{index}] SQL {0}")
+        @ValueSource(strings = { "t.#{col, jdbcType=VARCHAR}", "#{a, jdbcType=VARCHAR}#{b, jdbcType=INTEGER}" })
+        void testProjectionRetainsCommasInsideAdjacentBindings(final String item) {
+            final SubQuery query = new SubQuery("t", List.of(item), null);
+            assertEquals(List.of(item), query.selectPropNames());
+            assertEquals("SELECT " + item + " FROM t", query.toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals(List.of(item, "id"), new SubQuery("t", List.of(item + ", id"), null).selectPropNames());
+        }
+
+        @Test
+        void testProjectionSeparatesQuotedMarkerTextFromBindings() {
+            assertEquals(List.of("'#{literal'", "id"), new SubQuery("t", List.of("'#{literal', id"), null).selectPropNames());
+            assertEquals(List.of("'#{literal}'", "#{id, jdbcType=INTEGER}"),
+                    new SubQuery("t", List.of("'#{literal}', #{id, jdbcType=INTEGER}"), null).selectPropNames());
+        }
+
+        @ParameterizedTest(name = "Subscript with {0}")
+        @ValueSource(strings = { "'AS value'", "\"AS value\"", "`AS value`", "$$AS value$$", "1 - 2", "2 / 1", ":_position", "?" })
+        void testSubscriptAliasDoesNotChangeProjectionBoundary(final String index) {
+            final String projection = "myArray[" + index + "] AS userAlias";
+            final SubQuery query = new SubQuery("userLog", projection, null);
+            assertEquals("SELECT my_array[" + index + "] AS userAlias FROM user_log", query.toSql(NamingPolicy.SNAKE_CASE));
+        }
+
+        @Test
+        void testUnterminatedQuotedSubscriptKeepsAliasTextInsideTheExpression() {
+            final SubQuery query = new SubQuery("t", "myArray['broken AS aliasName]", null);
+            assertEquals("SELECT my_array['broken AS aliasName] FROM t", query.toSql(NamingPolicy.SNAKE_CASE));
+        }
+
         /**
          * Select items and their rendering under KEBAB_CASE, which no query builder supports: identifiers are converted, and
          * everything else is kept as under the other policies. None of these items names a property with an explicit column
@@ -2130,6 +2182,75 @@ public class SubQueryTest extends TestBase {
             // Different quote characters do not fuse and stay glued.
             assertEquals("SELECT \"a\"'x' FROM t", new SubQuery("SELECT ?'x' FROM t", List.of(SqlExpression.of("\"a\""))).rawSql());
         }
+
+        @Test
+        void testRawBindingsRejectColumnReferencesByIndex() {
+            final IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+                    () -> new SubQuery("SELECT ?, ?", List.of(1, NamedProperty.of("firstName"))));
+            assertTrue(failure.getMessage().contains("parameters[1]"), failure.getMessage());
+        }
+
+        @Test
+        void testRawBindingsStaySeparateFromNeighboringOperators() {
+            final SubQuery products = new SubQuery("SELECT ?*?, ? FROM products", List.of(SqlExpression.of("price/"), 3, 5));
+            assertEquals("SELECT price/ *?, ? FROM products", products.rawSql());
+            assertEquals(List.of(3, 5), products.parameters());
+
+            for (final String quote : List.of("'", "\"", "`")) {
+                final String literal = quote + "a" + quote;
+                final SubQuery adjacent = new SubQuery("SELECT ?" + literal + ", ?", List.of(SqlExpression.of(literal), 7));
+                assertEquals("SELECT " + literal + " " + literal + ", ?", adjacent.rawSql());
+                assertEquals(List.of(7), adjacent.parameters());
+            }
+        }
+
+        @ParameterizedTest(name = "[{index}] line ending")
+        @ValueSource(strings = { "\n", "\r", "\r\n" })
+        void testRawQuestionMarksInsideHashCommentsAreAmbiguousAcrossLineEndings(final String eol) {
+            final String sql = "SELECT /* outer /* nested */ tail */ 1 # ignored ?" + eol + "FROM logs WHERE id = ?";
+            final IllegalArgumentException failure = assertThrows(IllegalArgumentException.class, () -> new SubQuery(sql, List.of(42)));
+            assertTrue(failure.getMessage().contains("Ambiguous '#'"), failure::getMessage);
+        }
+
+        @ParameterizedTest(name = "[{index}] prefix {0}")
+        @ValueSource(strings = { "$$x$$$$", "$a$x$a$$b$" })
+        void testAdjacentDollarQuotesProtectRawQuestionMarksAndProjectionAliases(final String prefix) {
+            final String close = prefix.endsWith("$$") ? "$$" : "$b$";
+            final String raw = "FROM t SELECT " + prefix + "?" + close;
+            assertEquals(raw, new SubQuery(raw).toString());
+            assertThrows(IllegalArgumentException.class, () -> new SubQuery(raw + ", ?"));
+            assertThrows(IllegalArgumentException.class, () -> new SubQuery("FROM t SELECT " + prefix + "unclosed ?"));
+
+            final String item = prefix + "a  as  b" + close + " AS visible";
+            assertEquals("SELECT " + item + " FROM t", new SubQuery("t", List.of(item), null).toSql(NamingPolicy.SNAKE_CASE));
+        }
+
+        @Test
+        void testHashCommentStopsAtEolAndCommentNestingModesRejectAmbiguousPlaceholders() {
+            // Unrecognized statement: '#' comment is in droppedRanges, but scanner must stop at EOL so '--?' on the next line is still caught.
+            assertThrows(IllegalArgumentException.class, () -> new SubQuery("SHOW TABLES # comment\n--?"));
+            assertThrows(IllegalArgumentException.class, () -> new SubQuery("SHOW TABLES # comment\n--?", List.of()));
+            assertEquals("SHOW TABLES # comment\n-- ?", new SubQuery("SHOW TABLES # comment\n-- ?", List.of()).toSql(NamingPolicy.NO_CHANGE));
+
+            // Combined hashMode=1 (MySQL '#' comment stopping at EOL) + dashMode=1 (MySQL '--?' non-comment):
+            // flat comments expose '?' after "# '\n--", whereas nested comments swallow the entire outer comment.
+            final IllegalArgumentException combinedEx = assertThrows(IllegalArgumentException.class, () -> new SubQuery("SELECT 1 /* a /* b */ # '\n--? ' */"));
+            assertTrue(combinedEx.getMessage().contains("block comments nest"), combinedEx.getMessage());
+            assertThrows(IllegalArgumentException.class, () -> new SubQuery("SELECT 1 /* a /* b */ # '\n--? ' */", List.of()));
+
+            // hashMode=0 (Oracle/PostgreSQL/SQL Server where '#' is not a comment): flat comments expose '?', nested comments hide it.
+            final IllegalArgumentException hashModeZeroEx = assertThrows(IllegalArgumentException.class, () -> new SubQuery("SELECT /* a /* b */ # ? */ 1"));
+            assertTrue(hashModeZeroEx.getMessage().contains("block comments nest"), hashModeZeroEx.getMessage());
+
+            // dashMode=1 (MySQL where '--?' is not a comment): flat comments expose '?', nested comments hide it.
+            final IllegalArgumentException dashModeOneEx = assertThrows(IllegalArgumentException.class, () -> new SubQuery("SELECT /* a /* b */ --? */ 1"));
+            assertTrue(dashModeOneEx.getMessage().contains("block comments nest"), dashModeOneEx.getMessage());
+
+            // Positive controls where flat and nested readings agree across all hash/dash modes.
+            final SubQuery agreeingParam = new SubQuery("SELECT /* a /* b */ c */ ?", List.of(1));
+            assertEquals(List.of(1), agreeingParam.parameters());
+            assertTrue(new SubQuery("SELECT /* a /* b */ -- ? */ 1", List.of()).parameters().isEmpty());
+        }
     }
 
     @Nested
@@ -2245,6 +2366,78 @@ public class SubQueryTest extends TestBase {
             SubQuery subQuery = Filters.subQuery("users", props, expression);
 
             assertTrue(subQuery.toString().contains("WHERE status = 'active'"));
+        }
+
+        @Test
+        void testEmptyJunctionsArePreservedAsBooleanIdentityPredicates() {
+            SubQuery allRows = Filters.subQuery("users", Arrays.asList("id"), Filters.and());
+            SubQuery noRows = Filters.subQuery("users", Arrays.asList("id"), Filters.or());
+
+            assertTrue(allRows.condition() instanceof Where);
+            assertTrue(noRows.condition() instanceof Where);
+            assertEquals("SELECT id FROM users WHERE 1 = 1", allRows.toSql(NamingPolicy.NO_CHANGE));
+            assertEquals("SELECT id FROM users WHERE 1 = 0", noRows.toSql(NamingPolicy.NO_CHANGE));
+        }
+
+        @Test
+        void testClauseRevalidatesCurrentOperandAndOperator() {
+            final Clause offset = new Clause(Operator.OFFSET, SqlExpression.of("10 ROWS")) {
+            };
+            final SubQuery query = new SubQuery("records", "recordId", offset);
+            assertSame(offset, query.condition());
+            assertEquals("SELECT record_id FROM records OFFSET 10 ROWS", query.toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals(List.of(), query.parameters());
+
+            final Clause changed = new Clause(Operator.OFFSET, SqlExpression.of("10 ROWS")) {
+                @Override
+                public Condition condition() {
+                    return new Limit(5);
+                }
+            };
+            assertThrows(IllegalArgumentException.class, () -> new SubQuery("records", "id", changed));
+            assertThrows(IllegalArgumentException.class, () -> offset.validateCurrentOperand(null, offset.condition()));
+            assertThrows(IllegalArgumentException.class, () -> offset.validateCurrentOperand(Operator.OFFSET, null));
+
+            final Where disguised = new Where(new Equal("id", 3)) {
+                @Override
+                public Operator operator() {
+                    return Operator.OFFSET;
+                }
+            };
+            assertThrows(IllegalArgumentException.class, () -> new SubQuery("records", "id", disguised));
+        }
+
+        @Test
+        void testFilterChecksConnectorAndQuantifierTypesBeforeReportedOperator() {
+            final On on = new On("t.id", "u.id") {
+                @Override
+                public Operator operator() {
+                    return Operator.EQUAL;
+                }
+            };
+            final Using using = new Using("id") {
+                @Override
+                public Operator operator() {
+                    return Operator.EMPTY;
+                }
+            };
+            final All all = new All(new SubQuery("SELECT id FROM users")) {
+                @Override
+                public Operator operator() {
+                    return Operator.ANY;
+                }
+            };
+            final Some some = new Some(new SubQuery("SELECT id FROM users")) {
+                @Override
+                public Operator operator() {
+                    return Operator.EQUAL;
+                }
+            };
+            for (final Condition filter : List.of(on, using, all, some)) {
+                assertThrows(IllegalArgumentException.class, () -> new SubQuery("users", "id", filter));
+            }
+            assertThrows(IllegalArgumentException.class, () -> new Equal("id", all));
+            assertThrows(IllegalArgumentException.class, () -> new Equal("id", some));
         }
     }
 
@@ -2504,18 +2697,6 @@ public class SubQueryTest extends TestBase {
         }
 
         @Test
-        void testToStringWithNamingPolicy() {
-            Collection<String> props = Arrays.asList("firstName", "lastName");
-            Condition condition = Filters.where(Filters.eq("isActive", true));
-
-            SubQuery subQuery = Filters.subQuery("users", props, condition);
-
-            String result = subQuery.toSql(NamingPolicy.SNAKE_CASE);
-
-            assertTrue(result.contains("first_name") || result.contains("firstName"));
-        }
-
-        @Test
         void testToStringWithNamingPolicyConvertsSelectPropsAndEntity() {
             List<String> props = Arrays.asList("firstName", "lastName");
             SubQuery subQuery = Filters.subQuery("userAccount", props, Filters.eq("isActive", true));
@@ -2524,14 +2705,6 @@ public class SubQueryTest extends TestBase {
             assertTrue(result.contains("first_name, last_name"));
             assertTrue(result.contains("FROM user_account"));
             assertTrue(result.contains("is_active"));
-        }
-
-        @Test
-        void testToStringWithRawSql() {
-            String sql = "SELECT MAX(salary) FROM employees";
-            SubQuery subQuery = Filters.subQuery(sql);
-
-            assertEquals(sql, subQuery.toString());
         }
 
         @Test
@@ -2587,36 +2760,12 @@ public class SubQueryTest extends TestBase {
         }
 
         @Test
-        void testEmptyJunctionsArePreservedAsBooleanIdentityPredicates() {
-            SubQuery allRows = Filters.subQuery("users", Arrays.asList("id"), Filters.and());
-            SubQuery noRows = Filters.subQuery("users", Arrays.asList("id"), Filters.or());
-
-            assertTrue(allRows.condition() instanceof Where);
-            assertTrue(noRows.condition() instanceof Where);
-            assertEquals("SELECT id FROM users WHERE 1 = 1", allRows.toSql(NamingPolicy.NO_CHANGE));
-            assertEquals("SELECT id FROM users WHERE 1 = 0", noRows.toSql(NamingPolicy.NO_CHANGE));
-        }
-
-        @Test
         void testDefaultSubQueryHashTreatsANullEntityNameAsZero() {
             final SubQuery left = new SubQuery();
             final SubQuery right = new SubQuery();
 
             assertEquals(left, right);
             assertEquals(left.hashCode(), right.hashCode());
-        }
-
-        @Test
-        void testRawBindingsOfDifferentLengthsAreNotEqual() throws Exception {
-            final String sql = "SELECT id FROM account WHERE id = ?";
-            final SubQuery one = new SubQuery(sql, List.of(1));
-            final SubQuery longer = new SubQuery(sql, List.of(1));
-            final java.lang.reflect.Field rawParameters = SubQuery.class.getDeclaredField("rawParameters");
-            rawParameters.setAccessible(true);
-            rawParameters.set(longer, com.landawn.abacus.util.ImmutableList.of(1, 2));
-
-            assertNotEquals(one, longer);
-            assertNotEquals(longer, one);
         }
 
         @Test
@@ -2636,33 +2785,6 @@ public class SubQueryTest extends TestBase {
             SubQuery sq2 = Filters.subQuery("users", props, condition);
 
             assertEquals(sq1.hashCode(), sq2.hashCode());
-        }
-
-        @Test
-        void testHashCommentStopsAtEolAndCommentNestingModesRejectAmbiguousPlaceholders() {
-            // Unrecognized statement: '#' comment is in droppedRanges, but scanner must stop at EOL so '--?' on the next line is still caught.
-            assertThrows(IllegalArgumentException.class, () -> new SubQuery("SHOW TABLES # comment\n--?"));
-            assertThrows(IllegalArgumentException.class, () -> new SubQuery("SHOW TABLES # comment\n--?", List.of()));
-            assertEquals("SHOW TABLES # comment\n-- ?", new SubQuery("SHOW TABLES # comment\n-- ?", List.of()).toSql(NamingPolicy.NO_CHANGE));
-
-            // Combined hashMode=1 (MySQL '#' comment stopping at EOL) + dashMode=1 (MySQL '--?' non-comment):
-            // flat comments expose '?' after "# '\n--", whereas nested comments swallow the entire outer comment.
-            final IllegalArgumentException combinedEx = assertThrows(IllegalArgumentException.class, () -> new SubQuery("SELECT 1 /* a /* b */ # '\n--? ' */"));
-            assertTrue(combinedEx.getMessage().contains("block comments nest"), combinedEx.getMessage());
-            assertThrows(IllegalArgumentException.class, () -> new SubQuery("SELECT 1 /* a /* b */ # '\n--? ' */", List.of()));
-
-            // hashMode=0 (Oracle/PostgreSQL/SQL Server where '#' is not a comment): flat comments expose '?', nested comments hide it.
-            final IllegalArgumentException hashModeZeroEx = assertThrows(IllegalArgumentException.class, () -> new SubQuery("SELECT /* a /* b */ # ? */ 1"));
-            assertTrue(hashModeZeroEx.getMessage().contains("block comments nest"), hashModeZeroEx.getMessage());
-
-            // dashMode=1 (MySQL where '--?' is not a comment): flat comments expose '?', nested comments hide it.
-            final IllegalArgumentException dashModeOneEx = assertThrows(IllegalArgumentException.class, () -> new SubQuery("SELECT /* a /* b */ --? */ 1"));
-            assertTrue(dashModeOneEx.getMessage().contains("block comments nest"), dashModeOneEx.getMessage());
-
-            // Positive controls where flat and nested readings agree across all hash/dash modes.
-            final SubQuery agreeingParam = new SubQuery("SELECT /* a /* b */ c */ ?", List.of(1));
-            assertEquals(List.of(1), agreeingParam.parameters());
-            assertTrue(new SubQuery("SELECT /* a /* b */ -- ? */ 1", List.of()).parameters().isEmpty());
         }
 
         @Test
@@ -2759,6 +2881,20 @@ public class SubQueryTest extends TestBase {
             assertEquals(f, g);
             assertEquals(f.hashCode(), g.hashCode());
             assertNotEquals(f, new SubQuery("SELECT id FROM users WHERE a = ? AND b = ?", Arrays.asList("v", "w")));
+        }
+
+        @Test
+        void testSubQueryInequalityWhenRawParameterCountsDiffer() throws Exception {
+            final SubQuery one = new SubQuery("SELECT id FROM account WHERE id = ?", List.of(1));
+            final SubQuery same = new SubQuery("SELECT id FROM account WHERE id = ?", List.of(1));
+            final SubQuery longer = new SubQuery("SELECT id FROM account WHERE id = ?", List.of(1));
+            final Field rawParameters = SubQuery.class.getDeclaredField("rawParameters");
+            rawParameters.setAccessible(true);
+            rawParameters.set(longer, com.landawn.abacus.util.ImmutableList.of(1, 2));
+
+            assertEquals(one, same);
+            assertNotEquals(one, longer);
+            assertNotEquals(longer, one);
         }
     }
 

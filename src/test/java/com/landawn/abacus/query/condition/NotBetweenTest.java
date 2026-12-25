@@ -1,16 +1,18 @@
 package com.landawn.abacus.query.condition;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -21,13 +23,23 @@ import com.landawn.abacus.util.NamingPolicy;
 public class NotBetweenTest extends TestBase {
 
     @Test
-    void testConstructor() {
+    void testConstructor_ValidRange() {
+        NotBetween condition = new NotBetween("age", 18, 65);
+
+        assertEquals("age", condition.propName());
+        assertEquals(Integer.valueOf(18), condition.minValue());
+        assertEquals(Integer.valueOf(65), condition.maxValue());
+        assertEquals(Operator.NOT_BETWEEN, condition.operator());
+    }
+
+    @Test
+    void testFactoryConstructor() {
         NotBetween notBetween = Filters.notBetween("age", 18, 65);
 
         assertNotNull(notBetween);
         assertEquals("age", notBetween.propName());
-        assertEquals(18, (Integer) notBetween.minValue());
-        assertEquals(65, (Integer) notBetween.maxValue());
+        assertEquals(Integer.valueOf(18), notBetween.minValue());
+        assertEquals(Integer.valueOf(65), notBetween.maxValue());
         assertEquals(Operator.NOT_BETWEEN, notBetween.operator());
     }
 
@@ -38,22 +50,32 @@ public class NotBetweenTest extends TestBase {
         assertThrows(IllegalArgumentException.class, () -> new NotBetween(property, 1, 10));
     }
 
-    @Test
-    void testConstructor_DateRange() {
-        NotBetween condition = new NotBetween("order_date", "2024-01-01", "2024-12-31");
+    @ParameterizedTest(name = "[{index}] invalid property name {0}")
+    @NullSource
+    @ValueSource(strings = "")
+    void testFiltersRejectsMissingPropertyName(final String property) {
+        assertThrows(IllegalArgumentException.class, () -> Filters.notBetween(property, 1, 10));
+    }
 
-        assertEquals("order_date", condition.propName());
-        assertEquals("2024-01-01", condition.minValue());
-        assertEquals("2024-12-31", condition.maxValue());
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("typedRangeBounds")
+    void testConstructorWithTypedBounds(final String description, final NotBetween condition, final String expectedProp, final Object expectedMin,
+            final Object expectedMax) {
+        assertEquals(expectedProp, condition.propName());
+        assertEquals(expectedMin, condition.minValue());
+        assertEquals(expectedMax, condition.maxValue());
     }
 
     @Test
-    void testConstructor_NumericRange() {
-        NotBetween condition = new NotBetween("price", 10.0, 100.0);
+    void testConstructorRejectsNullValues() {
+        assertThrows(IllegalArgumentException.class, () -> new NotBetween("score", null, 100));
+        assertThrows(IllegalArgumentException.class, () -> new NotBetween("score", 0, null));
+    }
 
-        assertEquals("price", condition.propName());
-        assertEquals(10.0, (Double) condition.minValue());
-        assertEquals(100.0, (Double) condition.maxValue());
+    @Test
+    void testFactoryRejectsNullValues() {
+        assertThrows(IllegalArgumentException.class, () -> Filters.notBetween("value", null, 100));
+        assertThrows(IllegalArgumentException.class, () -> Filters.notBetween("value", 0, null));
     }
 
     @Test
@@ -72,56 +94,9 @@ public class NotBetweenTest extends TestBase {
     }
 
     @Test
-    void testConstructor_StringRange() {
-        NotBetween condition = new NotBetween("grade", "A", "C");
-
-        assertEquals("grade", condition.propName());
-        assertEquals("A", condition.minValue());
-        assertEquals("C", condition.maxValue());
-    }
-
-    @Test
-    void testConstructor_ValidRange() {
-        NotBetween condition = new NotBetween("age", 18, 65);
-
-        assertEquals("age", condition.propName());
-        assertEquals(Integer.valueOf(18), condition.minValue());
-        assertEquals(Integer.valueOf(65), condition.maxValue());
-        assertEquals(Operator.NOT_BETWEEN, condition.operator());
-    }
-
-    @Test
-    void testConstructorRejectsNullValues() {
-        assertThrows(IllegalArgumentException.class, () -> new NotBetween("score", null, 100));
-        assertThrows(IllegalArgumentException.class, () -> new NotBetween("score", 0, null));
-    }
-
-    @Test
-    void testConstructorWithDates() {
-        NotBetween notBetween = Filters.notBetween("orderDate", "2023-01-01", "2023-12-31");
-
-        assertEquals("orderDate", notBetween.propName());
-        assertEquals("2023-01-01", notBetween.minValue());
-        assertEquals("2023-12-31", notBetween.maxValue());
-    }
-
-    @ParameterizedTest(name = "[{index}] invalid property name {0}")
-    @NullSource
-    @ValueSource(strings = "")
-    void testFiltersRejectsMissingPropertyName(final String property) {
-        assertThrows(IllegalArgumentException.class, () -> Filters.notBetween(property, 1, 10));
-    }
-
-    @Test
     void testPredicateBoundsAreRejected() {
         assertThrows(IllegalArgumentException.class, () -> new NotBetween("score", Filters.eq("x", 1), 100));
         assertThrows(IllegalArgumentException.class, () -> new NotBetween("score", 0, Filters.exists(Filters.subQuery("SELECT 1"))));
-    }
-
-    @Test
-    void testFactoryRejectsNullValues() {
-        assertThrows(IllegalArgumentException.class, () -> Filters.notBetween("value", null, 100));
-        assertThrows(IllegalArgumentException.class, () -> Filters.notBetween("value", 0, null));
     }
 
     @Test
@@ -142,57 +117,17 @@ public class NotBetweenTest extends TestBase {
         assertEquals(Integer.valueOf(65), condition.maxValue());
     }
 
-    @Test
-    void testParameters() {
-        NotBetween notBetween = Filters.notBetween("salary", 30000, 80000);
-
-        List<Object> params = notBetween.parameters();
-        assertEquals(2, params.size());
-        assertEquals(30000, params.get(0));
-        assertEquals(80000, params.get(1));
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("literalParameterCases")
+    void testParameters(final String description, final NotBetween condition, final List<Object> expectedParameters) {
+        assertEquals(expectedParameters, condition.parameters());
     }
 
-    @Test
-    void testParameters_Simple() {
-        NotBetween condition = new NotBetween("age", 18, 65);
-        List<Object> params = condition.parameters();
-
-        assertEquals(2, params.size());
-        assertEquals(Integer.valueOf(18), params.get(0));
-        assertEquals(Integer.valueOf(65), params.get(1));
-    }
-
-    @Test
-    void testParameters_WithConditionValues() {
-        SqlExpression minExpr = new SqlExpression("MIN(age)");
-        SqlExpression maxExpr = new SqlExpression("MAX(age)");
-        NotBetween condition = new NotBetween("score", minExpr, maxExpr);
-
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("expressionBoundCases")
+    void testParametersWithExpressionBounds(final String description, final NotBetween condition, final String expectedSql) {
         assertEquals(List.of(), condition.parameters());
-        assertEquals("score NOT BETWEEN MIN(age) AND MAX(age)", condition.toSql(NamingPolicy.NO_CHANGE));
-    }
-
-    @Test
-    void testParametersWithConditionValues() {
-        SqlExpression minExpr = Filters.expr("(SELECT MIN(salary) FROM employees)");
-        SqlExpression maxExpr = Filters.expr("(SELECT AVG(salary) FROM employees)");
-        NotBetween condition = Filters.notBetween("salary", minExpr, maxExpr);
-
-        assertEquals(List.of(), condition.parameters());
-        assertEquals("salary NOT BETWEEN (SELECT MIN(salary) FROM employees) AND (SELECT AVG(salary) FROM employees)", condition.toSql(NamingPolicy.NO_CHANGE));
-    }
-
-    @Test
-    void testExcludedWorkingHoursAndPriceRanges() {
-        // Exclude normal working hours
-        NotBetween notWorkHours = Filters.notBetween("hour", 9, 17);
-        assertEquals(9, (Integer) notWorkHours.minValue());
-        assertEquals(17, (Integer) notWorkHours.maxValue());
-
-        // Exclude mid-range prices
-        NotBetween extremePrices = Filters.notBetween("price", 100.0, 1000.0);
-        assertEquals(100.0, extremePrices.minValue());
-        assertEquals(1000.0, extremePrices.maxValue());
+        assertEquals(expectedSql, condition.toSql(NamingPolicy.NO_CHANGE));
     }
 
     @Test
@@ -205,102 +140,24 @@ public class NotBetweenTest extends TestBase {
         assertTrue(result.contains("18 AND 65"));
     }
 
-    @Test
-    void testToString_NoChange() {
-        NotBetween condition = new NotBetween("age", 18, 65);
-        String result = condition.toSql(NamingPolicy.NO_CHANGE);
-
-        assertTrue(result.contains("age"));
-        assertTrue(result.contains("NOT BETWEEN"));
-        assertTrue(result.contains("18"));
-        assertTrue(result.contains("65"));
-    }
-
-    @Test
-    void testToString_SnakeCase() {
-        NotBetween condition = new NotBetween("maxAge", 18, 65);
-        String result = condition.toSql(NamingPolicy.SNAKE_CASE);
-
-        assertTrue(result.contains("max_age"));
-        assertTrue(result.contains("NOT BETWEEN"));
-    }
-
-    @Test
-    void testToString_StringValues() {
-        NotBetween condition = new NotBetween("grade", "A", "C");
-        String result = condition.toSql(NamingPolicy.NO_CHANGE);
-
-        assertTrue(result.contains("grade"));
-        assertTrue(result.contains("NOT BETWEEN"));
-    }
-
-    @Test
-    void testToStringWithNamingPolicy() {
-        NotBetween notBetween = Filters.notBetween("user_age", 18, 65);
-
-        String result = notBetween.toSql(NamingPolicy.SCREAMING_SNAKE_CASE);
-        assertTrue(result.contains("USER_AGE"));
-        assertTrue(result.contains("NOT BETWEEN"));
-    }
-
-    @Test
-    void testUseCaseScenario_AbnormalTemperature() {
-        // Exclude normal temperature range
-        NotBetween abnormalTemp = new NotBetween("temperature", 36.0, 37.5);
-        List<Object> params = abnormalTemp.parameters();
-
-        assertEquals(2, params.size());
-        assertEquals(36.0, (Double) params.get(0));
-        assertEquals(37.5, (Double) params.get(1));
-    }
-
-    @Test
-    void testUseCaseScenario_ExtremeValues() {
-        // Find products with extreme prices (very cheap or very expensive)
-        NotBetween priceRange = new NotBetween("price", 10.0, 1000.0);
-        String sql = priceRange.toSql(NamingPolicy.NO_CHANGE);
-
-        assertTrue(sql.contains("price"));
-        assertTrue(sql.contains("NOT BETWEEN"));
-        assertEquals(2, priceRange.parameters().size());
-    }
-
-    @Test
-    void testUseCaseScenario_OutsideBusinessHours() {
-        // Find orders outside business hours (before 9 AM or after 5 PM)
-        NotBetween outsideHours = new NotBetween("order_hour", 9, 17);
-        String sql = outsideHours.toSql(NamingPolicy.NO_CHANGE);
-
-        assertTrue(sql.contains("order_hour"));
-        assertTrue(sql.contains("NOT BETWEEN"));
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("toSqlCases")
+    void testToSql(final String description, final NotBetween condition, final NamingPolicy namingPolicy, final String expectedSql) {
+        assertEquals(expectedSql, condition.toSql(namingPolicy));
     }
 
     @Test
     void testHashCode() {
         NotBetween notBetween1 = Filters.notBetween("age", 18, 65);
         NotBetween notBetween2 = Filters.notBetween("age", 18, 65);
-        NotBetween notBetween3 = Filters.notBetween("age", 18, 70);
-        NotBetween notBetween4 = Filters.notBetween("height", 18, 65);
+        NotBetween notBetween3 = Filters.notBetween("age", 20, 65);
+        NotBetween notBetween4 = Filters.notBetween("age", 18, 70);
+        NotBetween notBetween5 = Filters.notBetween("height", 18, 65);
 
         assertEquals(notBetween1.hashCode(), notBetween2.hashCode());
         assertNotEquals(notBetween1.hashCode(), notBetween3.hashCode());
         assertNotEquals(notBetween1.hashCode(), notBetween4.hashCode());
-    }
-
-    @Test
-    void testHashCode_Different() {
-        NotBetween c1 = new NotBetween("age", 18, 65);
-        NotBetween c2 = new NotBetween("age", 20, 65);
-
-        assertNotEquals(c1.hashCode(), c2.hashCode());
-    }
-
-    @Test
-    void testHashCode_Equal() {
-        NotBetween c1 = new NotBetween("age", 18, 65);
-        NotBetween c2 = new NotBetween("age", 18, 65);
-
-        assertEquals(c1.hashCode(), c2.hashCode());
+        assertNotEquals(notBetween1.hashCode(), notBetween5.hashCode());
     }
 
     @Test
@@ -311,64 +168,14 @@ public class NotBetweenTest extends TestBase {
         NotBetween notBetween4 = Filters.notBetween("age", 20, 65);
         NotBetween notBetween5 = Filters.notBetween("height", 18, 65);
 
-        assertTrue(notBetween1.equals(notBetween1));
-        assertTrue(notBetween1.equals(notBetween2));
-        assertFalse(notBetween1.equals(notBetween3));
-        assertFalse(notBetween1.equals(notBetween4));
-        assertFalse(notBetween1.equals(notBetween5));
-        assertFalse(notBetween1.equals(null));
-        assertFalse(notBetween1.equals("not a NotBetween"));
-    }
-
-    @Test
-    void testEquals_DifferentMaxValue() {
-        NotBetween c1 = new NotBetween("age", 18, 65);
-        NotBetween c2 = new NotBetween("age", 18, 70);
-
-        assertNotEquals(c1, c2);
-    }
-
-    @Test
-    void testEquals_DifferentMinValue() {
-        NotBetween c1 = new NotBetween("age", 18, 65);
-        NotBetween c2 = new NotBetween("age", 20, 65);
-
-        assertNotEquals(c1, c2);
-    }
-
-    @Test
-    void testEquals_DifferentPropName() {
-        NotBetween c1 = new NotBetween("age", 18, 65);
-        NotBetween c2 = new NotBetween("score", 18, 65);
-
-        assertNotEquals(c1, c2);
-    }
-
-    @Test
-    void testEquals_DifferentType() {
-        NotBetween condition = new NotBetween("age", 18, 65);
-        String other = "not a NotBetween";
-        assertNotEquals(condition, other);
-    }
-
-    @Test
-    void testEquals_EqualObjects() {
-        NotBetween c1 = new NotBetween("age", 18, 65);
-        NotBetween c2 = new NotBetween("age", 18, 65);
-
-        assertEquals(c1, c2);
-    }
-
-    @Test
-    void testEquals_Null() {
-        NotBetween condition = new NotBetween("age", 18, 65);
-        assertNotEquals(null, condition);
-    }
-
-    @Test
-    void testEquals_SameObject() {
-        NotBetween condition = new NotBetween("age", 18, 65);
-        assertEquals(condition, condition);
+        assertEquals(notBetween1, notBetween1);
+        assertEquals(notBetween1, notBetween2);
+        assertNotEquals(notBetween1, notBetween3);
+        assertNotEquals(notBetween1, notBetween4);
+        assertNotEquals(notBetween1, notBetween5);
+        assertNotEquals(notBetween1, null);
+        assertNotEquals(null, notBetween1);
+        assertNotEquals(notBetween1, "not a NotBetween");
     }
 
     @Test
@@ -385,7 +192,7 @@ public class NotBetweenTest extends TestBase {
         NotBetween cond2 = new NotBetween("salary", 30000, 100000);
         And result = cond1.and(cond2);
         assertNotNull(result);
-        assertEquals(Integer.valueOf(2), result.conditions().size());
+        assertEquals(2, result.conditions().size());
     }
 
     @Test
@@ -394,6 +201,45 @@ public class NotBetweenTest extends TestBase {
         NotBetween cond2 = new NotBetween("age", 50, 65);
         Or result = cond1.or(cond2);
         assertNotNull(result);
-        assertEquals(Integer.valueOf(2), result.conditions().size());
+        assertEquals(2, result.conditions().size());
+    }
+
+    private static Stream<Arguments> typedRangeBounds() {
+        return Stream.of(
+                Arguments.of("Date-string range via constructor", new NotBetween("order_date", "2024-01-01", "2024-12-31"), "order_date", "2024-01-01",
+                        "2024-12-31"),
+                Arguments.of("Date-string range via factory", Filters.notBetween("orderDate", "2023-01-01", "2023-12-31"), "orderDate", "2023-01-01",
+                        "2023-12-31"),
+                Arguments.of("Double range via constructor", new NotBetween("price", 10.0, 100.0), "price", 10.0, 100.0),
+                Arguments.of("Double range via factory", Filters.notBetween("price", 100.0, 1000.0), "price", 100.0, 1000.0),
+                Arguments.of("String range via constructor", new NotBetween("grade", "A", "C"), "grade", "A", "C"),
+                Arguments.of("Integer hours via factory", Filters.notBetween("hour", 9, 17), "hour", 9, 17));
+    }
+
+    private static Stream<Arguments> literalParameterCases() {
+        return Stream.of(Arguments.of("Integer bounds via factory", Filters.notBetween("salary", 30000, 80000), List.of(30000, 80000)),
+                Arguments.of("Integer bounds via constructor", new NotBetween("age", 18, 65), List.of(18, 65)),
+                Arguments.of("Double bounds via constructor", new NotBetween("temperature", 36.0, 37.5), List.of(36.0, 37.5)),
+                Arguments.of("Extreme price range", new NotBetween("price", 10.0, 1000.0), List.of(10.0, 1000.0)));
+    }
+
+    private static Stream<Arguments> expressionBoundCases() {
+        return Stream.of(
+                Arguments.of("Aggregate expression bounds", new NotBetween("score", new SqlExpression("MIN(age)"), new SqlExpression("MAX(age)")),
+                        "score NOT BETWEEN MIN(age) AND MAX(age)"),
+                Arguments.of("Subquery expression bounds via factory",
+                        Filters.notBetween("salary", Filters.expr("(SELECT MIN(salary) FROM employees)"), Filters.expr("(SELECT AVG(salary) FROM employees)")),
+                        "salary NOT BETWEEN (SELECT MIN(salary) FROM employees) AND (SELECT AVG(salary) FROM employees)"));
+    }
+
+    private static Stream<Arguments> toSqlCases() {
+        return Stream.of(Arguments.of("Integer NO_CHANGE", new NotBetween("age", 18, 65), NamingPolicy.NO_CHANGE, "age NOT BETWEEN 18 AND 65"),
+                Arguments.of("CamelCase SNAKE_CASE", new NotBetween("maxAge", 18, 65), NamingPolicy.SNAKE_CASE, "max_age NOT BETWEEN 18 AND 65"),
+                Arguments.of("String bounds NO_CHANGE", new NotBetween("grade", "A", "C"), NamingPolicy.NO_CHANGE, "grade NOT BETWEEN 'A' AND 'C'"),
+                Arguments.of("SCREAMING_SNAKE_CASE via factory", Filters.notBetween("user_age", 18, 65), NamingPolicy.SCREAMING_SNAKE_CASE,
+                        "USER_AGE NOT BETWEEN 18 AND 65"),
+                Arguments.of("Extreme prices NO_CHANGE", new NotBetween("price", 10.0, 1000.0), NamingPolicy.NO_CHANGE, "price NOT BETWEEN 10.0 AND 1000.0"),
+                Arguments.of("Outside business hours NO_CHANGE", new NotBetween("order_hour", 9, 17), NamingPolicy.NO_CHANGE,
+                        "order_hour NOT BETWEEN 9 AND 17"));
     }
 }

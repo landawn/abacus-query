@@ -1,7 +1,6 @@
 package com.landawn.abacus.query.condition;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -11,8 +10,12 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import com.landawn.abacus.TestBase;
 import com.landawn.abacus.query.Filters;
@@ -41,25 +44,24 @@ public class NotInSubQueryTest extends TestBase {
 
         assertEquals("userId", condition.propNames().iterator().next());
         assertEquals(1, condition.propNames().size());
-        assertNotNull(condition.subQuery());
+        assertEquals(subQuery, condition.subQuery());
         assertEquals(Operator.NOT_IN, condition.operator());
     }
 
     @Test
-    void testConstructorWithSingleProperty() {
+    void testFactoryWithSingleProperty() {
         SubQuery subQuery = Filters.subQuery("SELECT id FROM users");
         NotInSubQuery condition = Filters.notIn("userId", subQuery);
 
         assertEquals("userId", condition.propNames().iterator().next());
         assertEquals(1, condition.propNames().size());
         assertEquals(subQuery, condition.subQuery());
+        assertEquals(Operator.NOT_IN, condition.operator());
     }
 
     @Test
-    void testConstructorWithSinglePropertyNullSubQuery() {
-        assertThrows(IllegalArgumentException.class, () -> {
-            Filters.notIn("userId", (SubQuery) null);
-        });
+    void testFactoryWithSinglePropertyNullSubQuery() {
+        assertThrows(IllegalArgumentException.class, () -> Filters.notIn("userId", (SubQuery) null));
     }
 
     @Test
@@ -69,13 +71,20 @@ public class NotInSubQueryTest extends TestBase {
     }
 
     @Test
+    void testConstructor_NullPropNames() {
+        SubQuery subQuery = Filters.subQuery("SELECT id FROM users");
+        assertThrows(IllegalArgumentException.class, () -> new NotInSubQuery((Collection<String>) null, subQuery));
+    }
+
+    @Test
     void testConstructor_MultipleProperties() {
         List<String> props = Arrays.asList("firstName", "lastName");
         SubQuery subQuery = Filters.subQuery("SELECT fname, lname FROM blacklist");
         NotInSubQuery condition = new NotInSubQuery(props, subQuery);
 
-        assertNotNull(condition.propNames());
-        assertEquals(2, condition.propNames().size());
+        assertEquals(props, condition.propNames());
+        assertEquals(subQuery, condition.subQuery());
+        assertEquals(Operator.NOT_IN, condition.operator());
     }
 
     @Test
@@ -88,23 +97,14 @@ public class NotInSubQueryTest extends TestBase {
     }
 
     @Test
-    void testConstructor_NullPropNames() {
+    void testFactoryWithEmptyPropNames() {
         SubQuery subQuery = Filters.subQuery("SELECT id FROM users");
-        assertThrows(IllegalArgumentException.class, () -> new NotInSubQuery((Collection<String>) null, subQuery));
+
+        assertThrows(IllegalArgumentException.class, () -> Filters.notIn(Arrays.asList(), subQuery));
     }
 
     @Test
-    void testConstructorWithEmptyPropNames() {
-        List<String> propNames = Arrays.asList();
-        SubQuery subQuery = Filters.subQuery("SELECT id FROM users");
-
-        assertThrows(IllegalArgumentException.class, () -> {
-            Filters.notIn(propNames, subQuery);
-        });
-    }
-
-    @Test
-    void testConstructorWithMultipleProperties() {
+    void testFactoryWithMultipleProperties() {
         List<String> propNames = Arrays.asList("firstName", "lastName");
         SubQuery subQuery = Filters.subQuery("SELECT fname, lname FROM blacklist");
         NotInSubQuery condition = Filters.notIn(propNames, subQuery);
@@ -114,7 +114,7 @@ public class NotInSubQueryTest extends TestBase {
     }
 
     @Test
-    void testConstructorWithMultiplePropertiesDefensiveCopy() {
+    void testFactoryWithMultiplePropertiesDefensiveCopy() {
         List<String> propNames = new ArrayList<>(Arrays.asList("firstName", "lastName"));
         SubQuery subQuery = Filters.subQuery("SELECT fname, lname FROM blacklist");
         NotInSubQuery condition = Filters.notIn(propNames, subQuery);
@@ -125,16 +125,14 @@ public class NotInSubQueryTest extends TestBase {
     }
 
     @Test
-    void testConstructorWithMultiplePropertiesNullSubQuery() {
+    void testFactoryWithMultiplePropertiesNullSubQuery() {
         List<String> propNames = Arrays.asList("firstName", "lastName");
 
-        assertThrows(IllegalArgumentException.class, () -> {
-            Filters.notIn(propNames, (SubQuery) null);
-        });
+        assertThrows(IllegalArgumentException.class, () -> Filters.notIn(propNames, (SubQuery) null));
     }
 
     @Test
-    void testConstructorWithMultiplePropertiesRejectsInvalidElements() {
+    void testFactoryWithMultiplePropertiesRejectsInvalidElements() {
         SubQuery subQuery = Filters.subQuery("SELECT fname, lname FROM blacklist");
 
         assertThrows(IllegalArgumentException.class, () -> Filters.notIn("   ", subQuery));
@@ -149,9 +147,7 @@ public class NotInSubQueryTest extends TestBase {
         SubQuery subQuery = Filters.subQuery("SELECT country, city FROM restricted_locations");
         NotInSubQuery condition = new NotInSubQuery(props, subQuery);
 
-        Collection<String> propNames = condition.propNames();
-        assertNotNull(propNames);
-        assertEquals(2, propNames.size());
+        assertEquals(props, condition.propNames());
     }
 
     @Test
@@ -173,15 +169,6 @@ public class NotInSubQueryTest extends TestBase {
     }
 
     @Test
-    void testGetPropNamesIsUnmodifiable() {
-        List<String> propNames = Arrays.asList("firstName", "lastName");
-        SubQuery subQuery = Filters.subQuery("SELECT fname, lname FROM blacklist");
-        NotInSubQuery condition = Filters.notIn(propNames, subQuery);
-
-        assertThrows(UnsupportedOperationException.class, () -> condition.propNames().add("middleName"));
-    }
-
-    @Test
     void testGetSubQuery() {
         SubQuery subQuery = Filters.subQuery("SELECT id FROM inactive_users");
         NotInSubQuery condition = new NotInSubQuery("userId", subQuery);
@@ -198,36 +185,25 @@ public class NotInSubQueryTest extends TestBase {
 
         List<Object> params = condition.parameters();
         assertNotNull(params);
+        assertTrue(params.isEmpty());
     }
 
     @Test
-    void testUseCaseScenario_ExcludeDeletedItems() {
-        SubQuery deletedItems = Filters.subQuery("SELECT id FROM deleted_items");
-        NotInSubQuery condition = new NotInSubQuery("itemId", deletedItems);
+    void testHashCode_SingleProperty() {
+        SubQuery subQuery1 = Filters.subQuery("SELECT id FROM users");
+        SubQuery subQuery2 = Filters.subQuery("SELECT id FROM orders");
+        NotInSubQuery condition1 = Filters.notIn("userId", subQuery1);
+        NotInSubQuery condition2 = new NotInSubQuery("userId", subQuery1);
+        NotInSubQuery condition3 = new NotInSubQuery("customerId", subQuery1);
+        NotInSubQuery condition4 = new NotInSubQuery("userId", subQuery2);
 
-        assertTrue(condition.toSql(NamingPolicy.NO_CHANGE).contains("itemId"));
+        assertEquals(condition1.hashCode(), condition2.hashCode());
+        assertNotEquals(condition1.hashCode(), condition3.hashCode());
+        assertNotEquals(condition1.hashCode(), condition4.hashCode());
     }
 
     @Test
-    void testUseCaseScenario_ExcludeRestrictedLocations() {
-        List<String> props = Arrays.asList("country", "city");
-        SubQuery restricted = Filters.subQuery("SELECT country, city FROM restricted_locations");
-        NotInSubQuery condition = new NotInSubQuery(props, restricted);
-
-        assertEquals(2, condition.propNames().size());
-    }
-
-    @Test
-    void testHashCode_Equal() {
-        SubQuery subQuery = Filters.subQuery("SELECT id FROM users");
-        NotInSubQuery c1 = new NotInSubQuery("userId", subQuery);
-        NotInSubQuery c2 = new NotInSubQuery("userId", subQuery);
-
-        assertEquals(c1.hashCode(), c2.hashCode());
-    }
-
-    @Test
-    void testHashCodeWithMultipleProperties() {
+    void testHashCode_MultipleProperties() {
         List<String> propNames = Arrays.asList("firstName", "lastName");
         SubQuery subQuery = Filters.subQuery("SELECT fname, lname FROM blacklist");
         NotInSubQuery condition1 = Filters.notIn(propNames, subQuery);
@@ -237,149 +213,44 @@ public class NotInSubQueryTest extends TestBase {
     }
 
     @Test
-    void testHashCodeWithSingleProperty() {
-        SubQuery subQuery = Filters.subQuery("SELECT id FROM users");
-        NotInSubQuery condition1 = Filters.notIn("userId", subQuery);
-        NotInSubQuery condition2 = Filters.notIn("userId", subQuery);
+    void testEquals_SingleProperty() {
+        SubQuery subQuery1 = Filters.subQuery("SELECT id FROM users");
+        SubQuery subQuery2 = Filters.subQuery("SELECT id FROM users");
+        SubQuery subQuery3 = Filters.subQuery("SELECT id FROM orders");
 
-        assertEquals(condition1.hashCode(), condition2.hashCode());
+        NotInSubQuery condition1 = Filters.notIn("userId", subQuery1);
+        NotInSubQuery condition2 = new NotInSubQuery("userId", subQuery2);
+        NotInSubQuery condition3 = Filters.notIn("customerId", subQuery1);
+        NotInSubQuery condition4 = Filters.notIn("userId", subQuery3);
+
+        assertEquals(condition1, condition1);
+        assertEquals(condition1, condition2);
+        assertNotEquals(condition1, condition3);
+        assertNotEquals(condition1, condition4);
+        assertNotEquals(condition1, null);
+        assertNotEquals(null, condition1);
+        assertNotEquals(condition1, "not a NotInSubQuery");
     }
 
     @Test
-    void testEquals_DifferentPropName() {
-        SubQuery subQuery = Filters.subQuery("SELECT id FROM users");
-        NotInSubQuery c1 = new NotInSubQuery("userId", subQuery);
-        NotInSubQuery c2 = new NotInSubQuery("customerId", subQuery);
-
-        assertNotEquals(c1, c2);
-    }
-
-    @Test
-    void testEquals_EqualObjects() {
-        SubQuery subQuery = Filters.subQuery("SELECT id FROM users");
-        NotInSubQuery c1 = new NotInSubQuery("userId", subQuery);
-        NotInSubQuery c2 = new NotInSubQuery("userId", subQuery);
-
-        assertEquals(c1, c2);
-    }
-
-    @Test
-    void testEquals_Null() {
-        SubQuery subQuery = Filters.subQuery("SELECT id FROM users");
-        NotInSubQuery condition = new NotInSubQuery("userId", subQuery);
-
-        assertNotEquals(null, condition);
-    }
-
-    @Test
-    void testEquals_SameObject() {
-        SubQuery subQuery = Filters.subQuery("SELECT id FROM users");
-        NotInSubQuery condition = new NotInSubQuery("userId", subQuery);
-
-        assertEquals(condition, condition);
-    }
-
-    @Test
-    void testEqualsWithDifferentClass() {
-        SubQuery subQuery = Filters.subQuery("SELECT id FROM users");
-        NotInSubQuery condition = Filters.notIn("userId", subQuery);
-
-        assertFalse(condition.equals("not a NotInSubQuery"));
-    }
-
-    @Test
-    void testEqualsWithMultipleProperties() {
+    void testEquals_MultipleProperties() {
         List<String> propNames1 = Arrays.asList("firstName", "lastName");
         List<String> propNames2 = Arrays.asList("firstName", "lastName");
         List<String> propNames3 = Arrays.asList("firstName", "middleName");
-
         SubQuery subQuery = Filters.subQuery("SELECT fname, lname FROM blacklist");
 
         NotInSubQuery condition1 = Filters.notIn(propNames1, subQuery);
         NotInSubQuery condition2 = Filters.notIn(propNames2, subQuery);
         NotInSubQuery condition3 = Filters.notIn(propNames3, subQuery);
 
-        assertTrue(condition1.equals(condition2));
-        assertFalse(condition1.equals(condition3));
+        assertEquals(condition1, condition2);
+        assertNotEquals(condition1, condition3);
     }
 
-    @Test
-    void testEqualsWithNull() {
-        SubQuery subQuery = Filters.subQuery("SELECT id FROM users");
-        NotInSubQuery condition = Filters.notIn("userId", subQuery);
-
-        assertFalse(condition.equals(null));
-    }
-
-    @Test
-    void testEqualsWithSameObject() {
-        SubQuery subQuery = Filters.subQuery("SELECT id FROM users");
-        NotInSubQuery condition = Filters.notIn("userId", subQuery);
-
-        assertTrue(condition.equals(condition));
-    }
-
-    @Test
-    void testEqualsWithSingleProperty() {
-        SubQuery subQuery1 = Filters.subQuery("SELECT id FROM users");
-        SubQuery subQuery2 = Filters.subQuery("SELECT id FROM users");
-
-        NotInSubQuery condition1 = Filters.notIn("userId", subQuery1);
-        NotInSubQuery condition2 = Filters.notIn("userId", subQuery2);
-        NotInSubQuery condition3 = Filters.notIn("customerId", subQuery1);
-
-        assertTrue(condition1.equals(condition2));
-        assertFalse(condition1.equals(condition3));
-    }
-
-    @Test
-    void testToString_MultipleProperties() {
-        List<String> props = Arrays.asList("firstName", "lastName");
-        SubQuery subQuery = Filters.subQuery("SELECT fname, lname FROM blacklist");
-        NotInSubQuery condition = new NotInSubQuery(props, subQuery);
-
-        String result = condition.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(result.contains("firstName"));
-        assertTrue(result.contains("lastName"));
-        assertTrue(result.contains("NOT IN"));
-    }
-
-    @Test
-    void testToString_SingleProperty() {
-        SubQuery subQuery = Filters.subQuery("SELECT id FROM inactive_users");
-        NotInSubQuery condition = new NotInSubQuery("userId", subQuery);
-
-        String result = condition.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(result.contains("userId"));
-        assertTrue(result.contains("NOT IN"));
-    }
-
-    @Test
-    void testToStringWithMultipleProperties() {
-        List<String> propNames = Arrays.asList("firstName", "lastName");
-        SubQuery subQuery = Filters.subQuery("SELECT fname, lname FROM blacklist");
-        NotInSubQuery condition = Filters.notIn(propNames, subQuery);
-
-        String result = condition.toSql(NamingPolicy.CAMEL_CASE);
-        assertEquals("(firstName, lastName) NOT IN (SELECT fname, lname FROM blacklist)", result);
-    }
-
-    @Test
-    void testToStringWithNamingPolicy() {
-        SubQuery subQuery = Filters.subQuery("SELECT id FROM users");
-        NotInSubQuery condition = Filters.notIn("user_id", subQuery);
-
-        String result = condition.toSql(NamingPolicy.SCREAMING_SNAKE_CASE);
-        assertEquals("USER_ID NOT IN (SELECT id FROM users)", result);
-    }
-
-    @Test
-    void testToStringWithSingleProperty() {
-        SubQuery subQuery = Filters.subQuery("SELECT id FROM inactive_users");
-        NotInSubQuery condition = Filters.notIn("userId", subQuery);
-
-        String result = condition.toSql(NamingPolicy.CAMEL_CASE);
-        assertEquals("userId NOT IN (SELECT id FROM inactive_users)", result);
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("toSqlCases")
+    void testToSql(final String description, final NotInSubQuery condition, final NamingPolicy namingPolicy, final String expectedSql) {
+        assertEquals(expectedSql, condition.toSql(namingPolicy));
     }
 
     @Test
@@ -399,7 +270,7 @@ public class NotInSubQueryTest extends TestBase {
         NotInSubQuery cond2 = new NotInSubQuery("userId", subQuery2);
         And result = cond1.and(cond2);
         assertNotNull(result);
-        assertEquals(Integer.valueOf(2), result.conditions().size());
+        assertEquals(2, result.conditions().size());
     }
 
     @Test
@@ -410,6 +281,22 @@ public class NotInSubQueryTest extends TestBase {
         NotInSubQuery cond2 = new NotInSubQuery("userId", subQuery2);
         Or result = cond1.or(cond2);
         assertNotNull(result);
-        assertEquals(Integer.valueOf(2), result.conditions().size());
+        assertEquals(2, result.conditions().size());
+    }
+
+    private static Stream<Arguments> toSqlCases() {
+        return Stream.of(
+                Arguments.of("Single property NO_CHANGE", new NotInSubQuery("userId", Filters.subQuery("SELECT id FROM inactive_users")),
+                        NamingPolicy.NO_CHANGE, "userId NOT IN (SELECT id FROM inactive_users)"),
+                Arguments.of("Multiple properties NO_CHANGE",
+                        new NotInSubQuery(Arrays.asList("firstName", "lastName"), Filters.subQuery("SELECT fname, lname FROM blacklist")),
+                        NamingPolicy.NO_CHANGE, "(firstName, lastName) NOT IN (SELECT fname, lname FROM blacklist)"),
+                Arguments.of("Single property CAMEL_CASE via factory", Filters.notIn("userId", Filters.subQuery("SELECT id FROM inactive_users")),
+                        NamingPolicy.CAMEL_CASE, "userId NOT IN (SELECT id FROM inactive_users)"),
+                Arguments.of("Multiple properties CAMEL_CASE via factory",
+                        Filters.notIn(Arrays.asList("firstName", "lastName"), Filters.subQuery("SELECT fname, lname FROM blacklist")), NamingPolicy.CAMEL_CASE,
+                        "(firstName, lastName) NOT IN (SELECT fname, lname FROM blacklist)"),
+                Arguments.of("SCREAMING_SNAKE_CASE via factory", Filters.notIn("user_id", Filters.subQuery("SELECT id FROM users")),
+                        NamingPolicy.SCREAMING_SNAKE_CASE, "USER_ID NOT IN (SELECT id FROM users)"));
     }
 }

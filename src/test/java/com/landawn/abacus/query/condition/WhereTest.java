@@ -1,6 +1,7 @@
 package com.landawn.abacus.query.condition;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -8,8 +9,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import com.landawn.abacus.TestBase;
 import com.landawn.abacus.query.Filters;
@@ -18,7 +23,15 @@ import com.landawn.abacus.util.NamingPolicy;
 public class WhereTest extends TestBase {
 
     @Test
-    void testConstructor_ComplexCondition() {
+    void testConstructorSimpleCondition() {
+        Equal condition = new Equal("status", "active");
+        Where where = new Where(condition);
+        assertNotNull(where);
+        assertEquals(Operator.WHERE, where.operator());
+    }
+
+    @Test
+    void testConstructorComplexCondition() {
         And and = new And(new Equal("age", 25), new GreaterThan("salary", 50000));
         Where where = new Where(and);
         assertNotNull(where);
@@ -26,22 +39,14 @@ public class WhereTest extends TestBase {
     }
 
     @Test
-    void testConstructor_nullCondition_messageNamesCondition() {
+    void testConstructorNullConditionMessageNamesCondition() {
         // every clause wrapper funnels through Clause's null check; the message must name a public parameter
-        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> new Where((com.landawn.abacus.query.condition.Condition) null));
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> new Where((Condition) null));
         assertTrue(e.getMessage().contains("condition"), e.getMessage());
-        assertTrue(!e.getMessage().contains("'cond'"), e.getMessage());
+        assertFalse(e.getMessage().contains("'cond'"), e.getMessage());
 
-        IllegalArgumentException e2 = assertThrows(IllegalArgumentException.class, () -> new Having((com.landawn.abacus.query.condition.Condition) null));
+        IllegalArgumentException e2 = assertThrows(IllegalArgumentException.class, () -> new Having((Condition) null));
         assertTrue(e2.getMessage().contains("condition"), e2.getMessage());
-    }
-
-    @Test
-    void testConstructor_SimpleCondition() {
-        Equal condition = new Equal("status", "active");
-        Where where = new Where(condition);
-        assertNotNull(where);
-        assertEquals(Operator.WHERE, where.operator());
     }
 
     @Test
@@ -82,7 +87,6 @@ public class WhereTest extends TestBase {
 
     @Test
     void testConstructorWithString() {
-        // Test with string expression
         String condition = "age > 18";
         Where where = Filters.where(condition);
         assertNotNull(where);
@@ -93,7 +97,7 @@ public class WhereTest extends TestBase {
     // A comment-only or unterminated-comment operand is rejected with a message naming that defect;
     // only clause-led text is reported as "cannot be nested inside a clause".
     @Test
-    void testWhereRejectionMessageNamesCommentOnlyAndUnterminatedComment() {
+    void testConstructorRejectionMessageNamesCommentOnlyAndUnterminatedComment() {
         final IllegalArgumentException commentOnly = assertThrows(IllegalArgumentException.class, () -> Filters.where("/* x */"));
         assertTrue(commentOnly.getMessage().contains("no SQL tokens"), commentOnly.getMessage());
         final IllegalArgumentException unterminated = assertThrows(IllegalArgumentException.class, () -> new Where(Filters.expr("a = 1 /* x")));
@@ -104,7 +108,7 @@ public class WhereTest extends TestBase {
 
     // Text that is entirely inside an unterminated block comment has no SQL tokens, but the reported defect is the missing "*/".
     @Test
-    void testWhereReportsUnterminatedCommentForTextInsideOpenComment() {
+    void testConstructorReportsUnterminatedCommentForTextInsideOpenComment() {
         for (final String text : List.of("/* x", "/* a */ /* b", "/*/ x")) {
             final String expected = "Condition SqlExpression \"" + text + "\" contains an unterminated block comment and cannot be wrapped in a clause";
             assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> Filters.where(SqlExpression.of(text)), text).getMessage());
@@ -120,7 +124,7 @@ public class WhereTest extends TestBase {
     // The unterminated-comment check also rejects a MyBatis marker whose body could open or close a quote or comment. Text
     // without "/*" has no block comment, so the message names the marker instead of a comment that is not there.
     @Test
-    void testWhereReportsAmbiguousMyBatisMarkerInsteadOfUnterminatedComment() {
+    void testConstructorReportsAmbiguousMyBatisMarkerInsteadOfUnterminatedComment() {
         for (final String text : List.of("a = #{b,jdbcTypeName='} AND c = 1 -- '", "a = \\#{b} AND c = 1", "-- #{b,jdbcTypeName='}")) {
             final String expected = "Condition SqlExpression \"" + text + "\" contains a MyBatis #{...} marker whose body holds a quote, comment"
                     + " or escape character (MyBatis replaces the marker with '?', which changes where quotes and comments end),"
@@ -148,13 +152,13 @@ public class WhereTest extends TestBase {
     }
 
     @Test
-    void testGetOperator() {
+    void testOperator() {
         Where where = new Where(new Equal("id", 1));
         assertEquals(Operator.WHERE, where.operator());
     }
 
     @Test
-    void testGetCondition() {
+    void testCondition() {
         Equal condition = new Equal("name", "John");
         Where where = new Where(condition);
         Condition retrieved = where.condition();
@@ -162,12 +166,14 @@ public class WhereTest extends TestBase {
         assertEquals(condition, retrieved);
     }
 
-    @Test
-    void testWithNullCondition() {
-        // Test with null condition - should handle gracefully or throw exception
-        assertThrows(Exception.class, () -> {
-            new Where(null);
-        });
+    @ParameterizedTest(name = "[{index}] Filters.where({0})")
+    @MethodSource("factoryConditionCases")
+    void testConditionWithFiltersWhereFactory(final Condition wrapped) {
+        Where where = Filters.where(wrapped);
+
+        assertNotNull(where);
+        assertEquals(Operator.WHERE, where.operator());
+        assertEquals(wrapped, where.condition());
     }
 
     @Test
@@ -180,15 +186,45 @@ public class WhereTest extends TestBase {
     }
 
     @Test
-    void testParameters_MultipleValues() {
+    void testParametersMultipleValues() {
         And complexCondition = new And(Arrays.asList(new Equal("status", "active"), new GreaterThan("balance", 1000)));
         Where where = new Where(complexCondition);
         List<Object> params = where.parameters();
         assertEquals(2, params.size());
     }
 
+    @ParameterizedTest(name = "[{index}] {0} -> {1} parameter(s)")
+    @MethodSource("wrappedParameterCountCases")
+    void testParametersWithWrappedConditions(final Condition wrapped, final int expectedParamCount) {
+        Where where = new Where(wrapped);
+        assertNotNull(where);
+        assertEquals(expectedParamCount, where.parameters().size());
+    }
+
     @Test
-    void testEmptyJunctionRendersBooleanIdentity() {
+    void testToSqlSimple() {
+        Equal condition = new Equal("status", "active");
+        Where where = new Where(condition);
+        assertEquals("WHERE status = 'active'", where.toSql(NamingPolicy.NO_CHANGE));
+    }
+
+    @Test
+    void testToSqlComplex() {
+        Or complexCondition = new Or(new And(new Equal("status", "active"), new GreaterThan("balance", 1000)), new Equal("vip", true));
+        Where where = new Where(complexCondition);
+        String result = where.toSql(NamingPolicy.NO_CHANGE);
+        assertTrue(result.contains("WHERE"));
+    }
+
+    @Test
+    void testToString() {
+        Condition condition = Filters.eq("name", "John");
+        Where where = Filters.where(condition);
+        assertEquals("WHERE name = 'John'", where.toString());
+    }
+
+    @Test
+    void testToStringEmptyJunctionRendersBooleanIdentity() {
         // An initialized empty junction is a complete predicate, so WHERE accepts it and renders its identity.
         assertEquals("WHERE 1 = 1", new Where(Filters.and()).toString());
         assertEquals("WHERE 1 = 0", Filters.where(Filters.or()).toString());
@@ -198,122 +234,6 @@ public class WhereTest extends TestBase {
         // A blank SqlExpression and an uninitialized junction stay rejected.
         assertThrows(IllegalArgumentException.class, () -> new Where(Filters.expr("  ")));
         assertThrows(IllegalArgumentException.class, () -> new Where(new And()));
-    }
-
-    @Test
-    void testToString() {
-        Condition condition = Filters.eq("name", "John");
-        Where where = Filters.where(condition);
-        String str = where.toString();
-        assertNotNull(str);
-        assertTrue(str.contains("WHERE"));
-    }
-
-    @Test
-    void testToString_Complex() {
-        Or complexCondition = new Or(new And(new Equal("status", "active"), new GreaterThan("balance", 1000)), new Equal("vip", true));
-        Where where = new Where(complexCondition);
-        String result = where.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(result.contains("WHERE"));
-    }
-
-    @Test
-    void testToString_NoArgs() {
-        Where where = new Where(new Equal("name", "John"));
-        String result = where.toString();
-
-        assertTrue(result.contains("WHERE"));
-        assertTrue(result.contains("name"));
-    }
-
-    @Test
-    void testToString_Simple() {
-        Equal condition = new Equal("status", "active");
-        Where where = new Where(condition);
-        String result = where.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(result.contains("WHERE"));
-    }
-
-    @Test
-    void testWithBetween() {
-        Between condition = new Between("age", 18, 65);
-        Where where = new Where(condition);
-        assertEquals(2, where.parameters().size());
-    }
-
-    @Test
-    void testWithBetweenCondition() {
-        Condition betweenCondition = Filters.between("age", 18, 65);
-        Where where = Filters.where(betweenCondition);
-
-        assertNotNull(where);
-        assertEquals(Operator.WHERE, where.operator());
-        assertEquals(betweenCondition, where.condition());
-    }
-
-    @Test
-    void testWithComplexNestedConditions() {
-        // Test with deeply nested conditions
-        Equal cond1 = Filters.eq("a", 1);
-        GreaterThan cond2 = Filters.gt("b", 2);
-        LessThan cond3 = Filters.lt("c", 3);
-        Like cond4 = Filters.like("d", "%test%");
-
-        Or complex = cond1.and(cond2).or(cond3.and(cond4));
-        Where where = Filters.where(complex);
-
-        assertNotNull(where);
-        assertEquals(Operator.WHERE, where.operator());
-        assertEquals(complex, where.condition());
-    }
-
-    @Test
-    void testWithInCondition() {
-        Condition inCondition = Filters.in("status", "active", "pending", "approved");
-        Where where = Filters.where(inCondition);
-
-        assertNotNull(where);
-        assertEquals(Operator.WHERE, where.operator());
-        assertEquals(inCondition, where.condition());
-    }
-
-    @Test
-    void testWithInOperator() {
-        In condition = new In("status", Arrays.asList("active", "pending", "approved"));
-        Where where = new Where(condition);
-        assertEquals(3, where.parameters().size());
-    }
-
-    @Test
-    void testWithIsNull() {
-        IsNull condition = new IsNull("deletedAt");
-        Where where = new Where(condition);
-        assertEquals(0, where.parameters().size());
-    }
-
-    @Test
-    void testWithIsNullCondition() {
-        Condition isNullCondition = Filters.isNull("deletedAt");
-        Where where = Filters.where(isNullCondition);
-
-        assertNotNull(where);
-        assertEquals(Operator.WHERE, where.operator());
-        assertEquals(isNullCondition, where.condition());
-    }
-
-    @Test
-    void testWithLikeOperator() {
-        Like condition = new Like("name", "%John%");
-        Where where = new Where(condition);
-        assertNotNull(where);
-        assertEquals(1, where.parameters().size());
-    }
-
-    @Test
-    void testWithOrCondition() {
-        Or orCondition = new Or(new Equal("type", "A"), new Equal("type", "B"));
-        Where where = new Where(orCondition);
-        assertEquals(2, where.parameters().size());
     }
 
     @Test
@@ -342,41 +262,27 @@ public class WhereTest extends TestBase {
     }
 
     @Test
-    void testEquals_DifferentClass() {
+    void testEqualsSameObject() {
+        Equal condition = new Equal("status", "active");
+        Where where = new Where(condition);
+        assertEquals(where, where);
+    }
+
+    @Test
+    void testEqualsDifferentClauseClass() {
         Where where = new Where(new Equal("status", "active"));
         Having having = new Having(new Equal("status", "active"));
         assertNotEquals(where, having);
     }
 
-    @Test
-    void testEquals_DifferentConditions() {
-        Equal condition1 = new Equal("status", "active");
-        Equal condition2 = new Equal("status", "inactive");
-        Where where1 = new Where(condition1);
-        Where where2 = new Where(condition2);
-        assertNotEquals(where1, where2);
+    private static Stream<Condition> factoryConditionCases() {
+        Or complex = Filters.eq("a", 1).and(Filters.gt("b", 2)).or(Filters.lt("c", 3).and(Filters.like("d", "%test%")));
+        return Stream.of(Filters.between("age", 18, 65), Filters.in("status", "active", "pending", "approved"), Filters.isNull("deletedAt"), complex);
     }
 
-    @Test
-    void testEquals_EqualObjects() {
-        Equal condition1 = new Equal("status", "active");
-        Equal condition2 = new Equal("status", "active");
-        Where where1 = new Where(condition1);
-        Where where2 = new Where(condition2);
-        assertEquals(where1, where2);
-    }
-
-    @Test
-    void testEquals_Null() {
-        Equal condition = new Equal("status", "active");
-        Where where = new Where(condition);
-        assertNotEquals(null, where);
-    }
-
-    @Test
-    void testEquals_SameObject() {
-        Equal condition = new Equal("status", "active");
-        Where where = new Where(condition);
-        assertEquals(where, where);
+    private static Stream<Arguments> wrappedParameterCountCases() {
+        return Stream.of(Arguments.of(new Between("age", 18, 65), 2), Arguments.of(new In("status", Arrays.asList("active", "pending", "approved")), 3),
+                Arguments.of(new IsNull("deletedAt"), 0), Arguments.of(new Like("name", "%John%"), 1),
+                Arguments.of(new Or(new Equal("type", "A"), new Equal("type", "B")), 2));
     }
 }

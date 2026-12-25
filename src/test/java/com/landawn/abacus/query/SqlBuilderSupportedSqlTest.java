@@ -30,6 +30,97 @@ import com.landawn.abacus.query.condition.SubQuery;
 public class SqlBuilderSupportedSqlTest extends TestBase {
 
     @Test
+    void testSelectFormsAndModifiers() {
+        // 1. Basic SELECT projection.
+        assertSql("SELECT id, first_name FROM users", List.of(), PSC.select("id", "first_name").from("users").build());
+
+        // 2. Column alias.
+        assertSql("SELECT first_name AS \"fname\" FROM users", List.of(), PSC.select(Map.of("firstName", "fname")).from("users").build());
+
+        // 3. SELECT DISTINCT.
+        assertSql("SELECT DISTINCT status FROM users", List.of(), PSC.select("status").distinct().from("users").build());
+
+        // 4. PostgreSQL-style DISTINCT ON.
+        assertSql("SELECT DISTINCT ON (department) department FROM employees", List.of(),
+                PSC.select("department").distinctOn("department").from("employees").build());
+
+        // 5. MySQL-style DISTINCTROW.
+        assertSql("SELECT DISTINCTROW department FROM employees", List.of(), PSC.select("department").distinctRow().from("employees").build());
+
+        // 6. Custom SELECT modifier.
+        assertSql("SELECT TOP 10 * FROM users", List.of(), PSC.select("*").selectModifier("TOP 10").from("users").build());
+
+        // 7. Multiple-table FROM.
+        assertSql("SELECT * FROM users u, orders o", List.of(), PSC.select("*").from("users u", "orders o").build());
+
+        // 8. Derived table / subquery in FROM.
+        assertSql("SELECT * FROM (SELECT id FROM users) u", List.of(), PSC.select("*").from(PSC.select("id").from("users"), "u").build());
+
+        // 9. Entity-derived SELECT and table.
+        assertSql("SELECT id AS \"id\" FROM account WHERE id = ?", List.of(7),
+                PSC.selectFrom(Selection.builder(Account.class).includedPropNames(List.of("id")).build()).where(Filters.eq("id", 7)).build());
+
+        // 10. Aggregate COUNT(*) factory.
+        assertSql("SELECT count(*) FROM users WHERE active = ?", List.of(true), PSC.selectCountFrom("users").where(Filters.eq("active", true)).build());
+    }
+
+    @Test
+    void testFromWithTwoNamesAlwaysListsBothTables() {
+        assertSql("SELECT * FROM users, orders", List.of(), PSC.select("*").from("users", "orders").build());
+
+        // The second name is a table of its own, also when it starts with the first one.
+        assertSql("SELECT * FROM users, users u, orders o", List.of(), PSC.select("*").from("users", "users u, orders o").build());
+        assertSql("SELECT * FROM users, users_archive", List.of(), PSC.select("*").from("users", "users_archive").build());
+    }
+
+    @Test
+    void testDataModificationStatements() {
+        // 11. INSERT template.
+        assertSql("INSERT INTO users (name, status) VALUES (?, ?)", List.of(), PSC.insert("name", "status").into("users").build());
+
+        // 12. Value-bearing INSERT from a map.
+        assertSql("INSERT INTO users (name) VALUES (?)", List.of("Ada"), PSC.insert(Map.of("name", "Ada")).into("users").build());
+
+        // 13. Batch/multi-row INSERT.
+        assertSql("INSERT INTO users (name) VALUES (?), (?)", List.of("Ada", "Linus"),
+                PSC.batchInsert(List.of(Map.of("name", "Ada"), Map.of("name", "Linus"))).into("users").build());
+
+        // 14. INSERT ... SELECT.
+        assertSql("INSERT INTO archived_users (id, name) SELECT id, name FROM users", List.of(),
+                PSC.select("id", "name").into("archived_users").from("users").build());
+
+        // 15. UPDATE template. SET placeholders are intentionally unbound; the WHERE value is bound.
+        assertSql("UPDATE users SET name = ?, status = ? WHERE id = ?", List.of(7),
+                PSC.update("users").set(Arrays.asList("name", "status")).where(Filters.eq("id", 7)).build());
+
+        // 16. Value-bearing UPDATE.
+        assertSql("UPDATE users SET status = ? WHERE id = ?", List.of("INACTIVE", 7),
+                PSC.update("users").set("status", "INACTIVE").where(Filters.eq("id", 7)).build());
+
+        // 17. Expression assignment in UPDATE.
+        assertSql("UPDATE users SET login_count = login_count + 1 WHERE id = ?", List.of(7),
+                PSC.update("users").set("loginCount", SqlExpression.of("login_count + 1")).where(Filters.eq("id", 7)).build());
+
+        // 18. DELETE.
+        assertSql("DELETE FROM users WHERE id = ?", List.of(7), PSC.deleteFrom("users").where(Filters.eq("id", 7)).build());
+
+        // 19. Standalone condition fragment.
+        assertSql("status = ?", List.of("ACTIVE"), PSC.renderCondition(Filters.eq("status", "ACTIVE")).build());
+    }
+
+    @Test
+    void testSetAssignmentOverloads() {
+        assertSql("UPDATE users SET first_name = ?, status = ? WHERE id = ?", List.of("Ada", "ACTIVE", 7),
+                PSC.update("users").set("firstName", "Ada", "status", "ACTIVE").where(Filters.eq("id", 7)).build());
+
+        assertSql("UPDATE users SET first_name = :firstName, status = :status, updated_at = CURRENT_TIMESTAMP WHERE id = :id", Arrays.asList("Ada", null, 7),
+                NSC.update("users")
+                        .set("firstName", "Ada", "status", null, "updatedAt", SqlExpression.of("CURRENT_TIMESTAMP"))
+                        .where(Filters.eq("id", 7))
+                        .build());
+    }
+
+    @Test
     void testPredicates() {
         // 20. Comparisons.
         assertSql("SELECT * FROM users WHERE age >= ?", List.of(18), PSC.select("*").from("users").where(Filters.ge("age", 18)).build());
@@ -78,23 +169,13 @@ public class SqlBuilderSupportedSqlTest extends TestBase {
     }
 
     @Test
-    void testExpressionFamilies() {
-        // 59. Arithmetic expressions.
-        assertSql("SELECT price + tax FROM orders", List.of(),
-                PSC.select(SqlExpression.plus(SqlExpression.of("price"), SqlExpression.of("tax"))).from("orders").build());
-
-        // 60. Bitwise and shift expressions.
-        assertSql("SELECT flags & mask FROM users", List.of(),
-                PSC.select(SqlExpression.bitwiseAnd(SqlExpression.of("flags"), SqlExpression.of("mask"))).from("users").build());
-
-        // 61. Aggregate functions.
-        assertSql("SELECT SUM(amount) FROM orders", List.of(), PSC.select(SqlExpression.sum("amount")).from("orders").build());
-
-        // 62. Numeric functions.
-        assertSql("SELECT SQRT(score) FROM metrics", List.of(), PSC.select(SqlExpression.sqrt("score")).from("metrics").build());
-
-        // 63. String functions.
-        assertSql("SELECT UPPER(name) FROM users", List.of(), PSC.select(SqlExpression.upper("name")).from("users").build());
+    void testConvenienceOverloadsValidateArguments() {
+        assertSql("SELECT DISTINCT status FROM users", List.of(), PSC.select("status").distinctOn(" ").from("users").build());
+        assertSql("SELECT * FROM users WHERE active IS FALSE", List.of(), PSC.select("*").from("users").where(Filters.isFalse("active")).build());
+        assertSql("UPDATE users SET status = ? WHERE id = ?", Arrays.asList(null, 7),
+                PSC.update("users").set("status", (Object) null).where(Filters.eq("id", 7)).build());
+        assertSql("UPDATE users SET roles = ? WHERE id = ?", List.of(Set.of("ADMIN", "EDITOR"), 7),
+                PSC.update("users").set("roles", (Object) Set.of("ADMIN", "EDITOR")).where(Filters.eq("id", 7)).build());
     }
 
     @Test
@@ -444,119 +525,6 @@ public class SqlBuilderSupportedSqlTest extends TestBase {
     }
 
     @Test
-    void testParameterNamingAndCompositionPolicies() {
-        // 64. Positional parameters.
-        assertSql("SELECT * FROM users WHERE status = ?", List.of("ACTIVE"), PSC.select("*").from("users").where(Filters.eq("status", "ACTIVE")).build());
-
-        // 65. Named parameters.
-        assertSql("SELECT * FROM users WHERE status = :status", List.of("ACTIVE"), NSC.select("*").from("users").where(Filters.eq("status", "ACTIVE")).build());
-
-        // 66. MyBatis/iBATIS parameters.
-        assertSql("SELECT * FROM users WHERE status = #{status}", List.of("ACTIVE"),
-                Dsl.MSC.select("*").from("users").where(Filters.eq("status", "ACTIVE")).build());
-
-        // 67. Inlined literal SQL.
-        assertSql("SELECT * FROM users WHERE status = 'ACTIVE'", List.of(), Dsl.SCSB.select("*").from("users").where(Filters.eq("status", "ACTIVE")).build());
-
-        // 68. Identifier naming policy.
-        assertSql("SELECT FIRST_NAME AS \"firstName\" FROM account", List.of(), Dsl.PAC.select("firstName").from("account").build());
-
-        // 69. Reusable full query shape via Criteria.
-        assertSql("SELECT department FROM users WHERE active = ? GROUP BY department ORDER BY department", List.of(true),
-                PSC.select("department")
-                        .from("users")
-                        .append(Criteria.builder().where(Filters.eq("active", true)).groupBy("department").orderBy("department").build())
-                        .build());
-
-        // 70. Conditional SQL composition.
-        final boolean includeStatus = true;
-        assertSql("SELECT * FROM users WHERE status = ?", List.of("ACTIVE"),
-                PSC.select("*").from("users").appendIf(includeStatus, Filters.eq("status", "ACTIVE")).build());
-
-        // 71. Trusted raw trailing fragment escape hatch.
-        assertSql("SELECT * FROM users FOR SHARE", List.of(), PSC.select("*").from("users").append("FOR SHARE").build());
-    }
-
-    @Test
-    void testDataModificationStatements() {
-        // 11. INSERT template.
-        assertSql("INSERT INTO users (name, status) VALUES (?, ?)", List.of(), PSC.insert("name", "status").into("users").build());
-
-        // 12. Value-bearing INSERT from a map.
-        assertSql("INSERT INTO users (name) VALUES (?)", List.of("Ada"), PSC.insert(Map.of("name", "Ada")).into("users").build());
-
-        // 13. Batch/multi-row INSERT.
-        assertSql("INSERT INTO users (name) VALUES (?), (?)", List.of("Ada", "Linus"),
-                PSC.batchInsert(List.of(Map.of("name", "Ada"), Map.of("name", "Linus"))).into("users").build());
-
-        // 14. INSERT ... SELECT.
-        assertSql("INSERT INTO archived_users (id, name) SELECT id, name FROM users", List.of(),
-                PSC.select("id", "name").into("archived_users").from("users").build());
-
-        // 15. UPDATE template. SET placeholders are intentionally unbound; the WHERE value is bound.
-        assertSql("UPDATE users SET name = ?, status = ? WHERE id = ?", List.of(7),
-                PSC.update("users").set(Arrays.asList("name", "status")).where(Filters.eq("id", 7)).build());
-
-        // 16. Value-bearing UPDATE.
-        assertSql("UPDATE users SET status = ? WHERE id = ?", List.of("INACTIVE", 7),
-                PSC.update("users").set("status", "INACTIVE").where(Filters.eq("id", 7)).build());
-
-        // 17. Expression assignment in UPDATE.
-        assertSql("UPDATE users SET login_count = login_count + 1 WHERE id = ?", List.of(7),
-                PSC.update("users").set("loginCount", SqlExpression.of("login_count + 1")).where(Filters.eq("id", 7)).build());
-
-        // 18. DELETE.
-        assertSql("DELETE FROM users WHERE id = ?", List.of(7), PSC.deleteFrom("users").where(Filters.eq("id", 7)).build());
-
-        // 19. Standalone condition fragment.
-        assertSql("status = ?", List.of("ACTIVE"), PSC.renderCondition(Filters.eq("status", "ACTIVE")).build());
-    }
-
-    @Test
-    void testSelectFormsAndModifiers() {
-        // 1. Basic SELECT projection.
-        assertSql("SELECT id, first_name FROM users", List.of(), PSC.select("id", "first_name").from("users").build());
-
-        // 2. Column alias.
-        assertSql("SELECT first_name AS \"fname\" FROM users", List.of(), PSC.select(Map.of("firstName", "fname")).from("users").build());
-
-        // 3. SELECT DISTINCT.
-        assertSql("SELECT DISTINCT status FROM users", List.of(), PSC.select("status").distinct().from("users").build());
-
-        // 4. PostgreSQL-style DISTINCT ON.
-        assertSql("SELECT DISTINCT ON (department) department FROM employees", List.of(),
-                PSC.select("department").distinctOn("department").from("employees").build());
-
-        // 5. MySQL-style DISTINCTROW.
-        assertSql("SELECT DISTINCTROW department FROM employees", List.of(), PSC.select("department").distinctRow().from("employees").build());
-
-        // 6. Custom SELECT modifier.
-        assertSql("SELECT TOP 10 * FROM users", List.of(), PSC.select("*").selectModifier("TOP 10").from("users").build());
-
-        // 7. Multiple-table FROM.
-        assertSql("SELECT * FROM users u, orders o", List.of(), PSC.select("*").from("users u", "orders o").build());
-
-        // 8. Derived table / subquery in FROM.
-        assertSql("SELECT * FROM (SELECT id FROM users) u", List.of(), PSC.select("*").from(PSC.select("id").from("users"), "u").build());
-
-        // 9. Entity-derived SELECT and table.
-        assertSql("SELECT id AS \"id\" FROM account WHERE id = ?", List.of(7),
-                PSC.selectFrom(Selection.builder(Account.class).includedPropNames(List.of("id")).build()).where(Filters.eq("id", 7)).build());
-
-        // 10. Aggregate COUNT(*) factory.
-        assertSql("SELECT count(*) FROM users WHERE active = ?", List.of(true), PSC.selectCountFrom("users").where(Filters.eq("active", true)).build());
-    }
-
-    @Test
-    void testFromWithTwoNamesAlwaysListsBothTables() {
-        assertSql("SELECT * FROM users, orders", List.of(), PSC.select("*").from("users", "orders").build());
-
-        // The second name is a table of its own, also when it starts with the first one.
-        assertSql("SELECT * FROM users, users u, orders o", List.of(), PSC.select("*").from("users", "users u, orders o").build());
-        assertSql("SELECT * FROM users, users_archive", List.of(), PSC.select("*").from("users", "users_archive").build());
-    }
-
-    @Test
     void testJoins() {
         // 38. Generic / INNER JOIN ... ON.
         assertSql("SELECT u.id FROM users u INNER JOIN orders o ON u.id = o.user_id", List.of(),
@@ -642,25 +610,57 @@ public class SqlBuilderSupportedSqlTest extends TestBase {
     }
 
     @Test
-    void testSetAssignmentOverloads() {
-        assertSql("UPDATE users SET first_name = ?, status = ? WHERE id = ?", List.of("Ada", "ACTIVE", 7),
-                PSC.update("users").set("firstName", "Ada", "status", "ACTIVE").where(Filters.eq("id", 7)).build());
+    void testExpressionFamilies() {
+        // 59. Arithmetic expressions.
+        assertSql("SELECT price + tax FROM orders", List.of(),
+                PSC.select(SqlExpression.plus(SqlExpression.of("price"), SqlExpression.of("tax"))).from("orders").build());
 
-        assertSql("UPDATE users SET first_name = :firstName, status = :status, updated_at = CURRENT_TIMESTAMP WHERE id = :id", Arrays.asList("Ada", null, 7),
-                NSC.update("users")
-                        .set("firstName", "Ada", "status", null, "updatedAt", SqlExpression.of("CURRENT_TIMESTAMP"))
-                        .where(Filters.eq("id", 7))
-                        .build());
+        // 60. Bitwise and shift expressions.
+        assertSql("SELECT flags & mask FROM users", List.of(),
+                PSC.select(SqlExpression.bitwiseAnd(SqlExpression.of("flags"), SqlExpression.of("mask"))).from("users").build());
+
+        // 61. Aggregate functions.
+        assertSql("SELECT SUM(amount) FROM orders", List.of(), PSC.select(SqlExpression.sum("amount")).from("orders").build());
+
+        // 62. Numeric functions.
+        assertSql("SELECT SQRT(score) FROM metrics", List.of(), PSC.select(SqlExpression.sqrt("score")).from("metrics").build());
+
+        // 63. String functions.
+        assertSql("SELECT UPPER(name) FROM users", List.of(), PSC.select(SqlExpression.upper("name")).from("users").build());
     }
 
     @Test
-    void testConvenienceOverloadsValidateArguments() {
-        assertSql("SELECT DISTINCT status FROM users", List.of(), PSC.select("status").distinctOn(" ").from("users").build());
-        assertSql("SELECT * FROM users WHERE active IS FALSE", List.of(), PSC.select("*").from("users").where(Filters.isFalse("active")).build());
-        assertSql("UPDATE users SET status = ? WHERE id = ?", Arrays.asList(null, 7),
-                PSC.update("users").set("status", (Object) null).where(Filters.eq("id", 7)).build());
-        assertSql("UPDATE users SET roles = ? WHERE id = ?", List.of(Set.of("ADMIN", "EDITOR"), 7),
-                PSC.update("users").set("roles", (Object) Set.of("ADMIN", "EDITOR")).where(Filters.eq("id", 7)).build());
+    void testParameterNamingAndCompositionPolicies() {
+        // 64. Positional parameters.
+        assertSql("SELECT * FROM users WHERE status = ?", List.of("ACTIVE"), PSC.select("*").from("users").where(Filters.eq("status", "ACTIVE")).build());
+
+        // 65. Named parameters.
+        assertSql("SELECT * FROM users WHERE status = :status", List.of("ACTIVE"), NSC.select("*").from("users").where(Filters.eq("status", "ACTIVE")).build());
+
+        // 66. MyBatis/iBATIS parameters.
+        assertSql("SELECT * FROM users WHERE status = #{status}", List.of("ACTIVE"),
+                Dsl.MSC.select("*").from("users").where(Filters.eq("status", "ACTIVE")).build());
+
+        // 67. Inlined literal SQL.
+        assertSql("SELECT * FROM users WHERE status = 'ACTIVE'", List.of(), Dsl.SCSB.select("*").from("users").where(Filters.eq("status", "ACTIVE")).build());
+
+        // 68. Identifier naming policy.
+        assertSql("SELECT FIRST_NAME AS \"firstName\" FROM account", List.of(), Dsl.PAC.select("firstName").from("account").build());
+
+        // 69. Reusable full query shape via Criteria.
+        assertSql("SELECT department FROM users WHERE active = ? GROUP BY department ORDER BY department", List.of(true),
+                PSC.select("department")
+                        .from("users")
+                        .append(Criteria.builder().where(Filters.eq("active", true)).groupBy("department").orderBy("department").build())
+                        .build());
+
+        // 70. Conditional SQL composition.
+        final boolean includeStatus = true;
+        assertSql("SELECT * FROM users WHERE status = ?", List.of("ACTIVE"),
+                PSC.select("*").from("users").appendIf(includeStatus, Filters.eq("status", "ACTIVE")).build());
+
+        // 71. Trusted raw trailing fragment escape hatch.
+        assertSql("SELECT * FROM users FOR SHARE", List.of(), PSC.select("*").from("users").append("FOR SHARE").build());
     }
 
     @Table(name = "account")

@@ -19,13 +19,14 @@ import java.util.Set;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
+import com.landawn.abacus.TestBase;
 import com.landawn.abacus.annotation.Id;
 import com.landawn.abacus.annotation.NonColumn;
 import com.landawn.abacus.annotation.ReadOnlyId;
 import com.landawn.abacus.query.AbstractQueryBuilder.SP;
 import com.landawn.abacus.query.condition.SubQuery;
 
-public class DslBatchInsertTest {
+class DslBatchInsertTest extends TestBase {
 
     @Nested
     class RowValidation {

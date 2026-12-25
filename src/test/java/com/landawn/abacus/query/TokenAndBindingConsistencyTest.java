@@ -9,7 +9,9 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
-class TokenAndBindingConsistencyTest {
+import com.landawn.abacus.TestBase;
+
+class TokenAndBindingConsistencyTest extends TestBase {
     @Test
     void testHashAfterUsingNeedsAMergeTarget() {
         // The hash starts a comment after a derived table or a broken target, even when USING precedes it.

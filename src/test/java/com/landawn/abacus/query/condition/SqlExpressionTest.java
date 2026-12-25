@@ -17,9 +17,16 @@ import java.util.List;
 import java.util.Random;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import com.landawn.abacus.TestBase;
 import com.landawn.abacus.query.Filters;
@@ -43,26 +50,6 @@ public class SqlExpressionTest extends TestBase {
             assertEquals(Operator.EMPTY, expr.operator());
         }
 
-        @Test
-        void testConstructorWithLiteral() {
-            String literal = "CURRENT_TIMESTAMP";
-            SqlExpression expr = new SqlExpression(literal);
-
-            assertNotNull(expr);
-            assertEquals(literal, expr.literal());
-        }
-
-        @Test
-        void testConstructorWithNull() {
-            assertThrows(IllegalArgumentException.class, () -> new SqlExpression(null));
-        }
-
-        //    @Test
-        //    void testExprClass() {
-        //        SqlExpression.Expr expr = new SqlExpression.Expr("test expression");
-        //        Assertions.assertEquals("test expression", expr.literal());
-        //        Assertions.assertTrue(expr instanceof SqlExpression);
-        //    }
         @Test
         void testDefaultConstructor_EmptyState() {
             SqlExpression expr = new SqlExpression();
@@ -113,7 +100,7 @@ public class SqlExpressionTest extends TestBase {
             SqlExpression expr1 = SqlExpression.of("CURRENT_TIMESTAMP");
             SqlExpression expr2 = SqlExpression.of("CURRENT_TIMESTAMP");
 
-            assertNotSame(expr1, expr2);
+            assertNotSame(expr1, expr2, "Dynamic SQL text must not be retained in a global interning cache");
             assertEquals(expr1, expr2);
             assertEquals("CURRENT_TIMESTAMP", expr1.literal());
         }
@@ -126,22 +113,6 @@ public class SqlExpressionTest extends TestBase {
             assertNotSame(expr1, expr2);
         }
 
-        @Test
-        void testOfMethodDoesNotInternInstances() {
-            SqlExpression expr1 = SqlExpression.of("CURRENT_DATE");
-            SqlExpression expr2 = SqlExpression.of("CURRENT_DATE");
-
-            assertNotSame(expr1, expr2, "Dynamic SQL text must not be retained in a global interning cache");
-            assertEquals(expr1, expr2);
-        }
-
-        @Test
-        void testOfMethodWithNull() {
-            assertThrows(IllegalArgumentException.class, () -> {
-                SqlExpression.of(null);
-            });
-        }
-
         // The null-literal check uses the shared argument check, which names the parameter.
         @Test
         void testNullLiteralIsRejectedWithTheParameterName() {
@@ -152,131 +123,40 @@ public class SqlExpressionTest extends TestBase {
 
     @Nested
     class Comparisons {
-        // Comparison operators
-        @Test
-        void testEqual() {
-            String result = SqlExpression.equal("age", 25);
+        @ParameterizedTest(name = "{0}")
+        @MethodSource("comparisonCases")
+        void testComparisonOperators(final String label, final String actual, final String expected) {
+            assertEquals(expected, actual);
+        }
 
-            assertTrue(result.contains("age"));
-            assertTrue(result.contains("="));
-            assertTrue(result.contains("25"));
+        static Stream<Arguments> comparisonCases() {
+            return Stream.of(Arguments.of("equal", SqlExpression.equal("age", 25), "age = 25"),
+                    Arguments.of("eq", SqlExpression.eq("status", "active"), "status = 'active'"),
+                    Arguments.of("notEqual", SqlExpression.notEqual("status", "inactive"), "status != 'inactive'"),
+                    Arguments.of("ne", SqlExpression.ne("count", 0), "count != 0"),
+                    Arguments.of("greaterThan", SqlExpression.greaterThan("salary", 50000), "salary > 50000"),
+                    Arguments.of("gt", SqlExpression.gt("age", 18), "age > 18"),
+                    Arguments.of("greaterThanOrEqual", SqlExpression.greaterThanOrEqual("score", 60), "score >= 60"),
+                    Arguments.of("ge", SqlExpression.ge("quantity", 1), "quantity >= 1"),
+                    Arguments.of("lessThan", SqlExpression.lessThan("price", 100), "price < 100"),
+                    Arguments.of("lt", SqlExpression.lt("stock", 10), "stock < 10"),
+                    Arguments.of("lessThanOrEqual", SqlExpression.lessThanOrEqual("discount", 50), "discount <= 50"),
+                    Arguments.of("le", SqlExpression.le("temperature", 32), "temperature <= 32"));
         }
 
         @Test
         void testEqualWithNull() {
-            String result = SqlExpression.equal("middleName", null);
-            assertEquals("middleName IS NULL", result);
+            assertEquals("middleName IS NULL", SqlExpression.equal("middleName", null));
         }
 
         @Test
         void testEqualWithSubQueryCondition() {
-            String result = SqlExpression.equal("id", Filters.subQuery("SELECT id FROM users"));
-            assertEquals("id = (SELECT id FROM users)", result);
-        }
-
-        @Test
-        void testEq() {
-            String result = SqlExpression.eq("status", "active");
-
-            assertTrue(result.contains("status"));
-            assertTrue(result.contains("="));
-            assertTrue(result.contains("'active'"));
-        }
-
-        @Test
-        void testNotEqual() {
-            String result = SqlExpression.notEqual("status", "inactive");
-
-            assertTrue(result.contains("status"));
-            assertTrue(result.contains("!="));
-            assertTrue(result.contains("'inactive'"));
+            assertEquals("id = (SELECT id FROM users)", SqlExpression.equal("id", Filters.subQuery("SELECT id FROM users")));
         }
 
         @Test
         void testNotEqualWithNull() {
-            String result = SqlExpression.notEqual("deleted", null);
-            assertEquals("deleted IS NOT NULL", result);
-        }
-
-        @Test
-        void testNe() {
-            String result = SqlExpression.ne("count", 0);
-
-            assertTrue(result.contains("count"));
-            assertTrue(result.contains("!="));
-            assertTrue(result.contains("0"));
-        }
-
-        @Test
-        void testGreaterThan() {
-            String result = SqlExpression.greaterThan("salary", 50000);
-
-            assertTrue(result.contains("salary"));
-            assertTrue(result.contains(">"));
-            assertTrue(result.contains("50000"));
-        }
-
-        @Test
-        void testGt() {
-            String result = SqlExpression.gt("age", 18);
-
-            assertTrue(result.contains("age"));
-            assertTrue(result.contains(">"));
-            assertTrue(result.contains("18"));
-        }
-
-        @Test
-        void testGreaterThanOrEqual() {
-            String result = SqlExpression.greaterThanOrEqual("score", 60);
-
-            assertTrue(result.contains("score"));
-            assertTrue(result.contains(">="));
-            assertTrue(result.contains("60"));
-        }
-
-        @Test
-        void testGe() {
-            String result = SqlExpression.ge("quantity", 1);
-
-            assertTrue(result.contains("quantity"));
-            assertTrue(result.contains(">="));
-            assertTrue(result.contains("1"));
-        }
-
-        @Test
-        void testLessThan() {
-            String result = SqlExpression.lessThan("price", 100);
-
-            assertTrue(result.contains("price"));
-            assertTrue(result.contains("<"));
-            assertTrue(result.contains("100"));
-        }
-
-        @Test
-        void testLt() {
-            String result = SqlExpression.lt("stock", 10);
-
-            assertTrue(result.contains("stock"));
-            assertTrue(result.contains("<"));
-            assertTrue(result.contains("10"));
-        }
-
-        @Test
-        void testLessThanOrEqual() {
-            String result = SqlExpression.lessThanOrEqual("discount", 50);
-
-            assertTrue(result.contains("discount"));
-            assertTrue(result.contains("<="));
-            assertTrue(result.contains("50"));
-        }
-
-        @Test
-        void testLe() {
-            String result = SqlExpression.le("temperature", 32);
-
-            assertTrue(result.contains("temperature"));
-            assertTrue(result.contains("<="));
-            assertTrue(result.contains("32"));
+            assertEquals("deleted IS NOT NULL", SqlExpression.notEqual("deleted", null));
         }
 
         /**
@@ -553,15 +433,35 @@ public class SqlExpressionTest extends TestBase {
 
     @Nested
     class ArithmeticAndBitwise {
-        // Arithmetic operators
-        @Test
-        void testPlus() {
-            assertEquals("'price' + 'tax' + 'shipping'", SqlExpression.plus("price", "tax", "shipping"));
+        @ParameterizedTest(name = "{0}")
+        @MethodSource("arithmeticAndBitwiseCases")
+        void testArithmeticAndBitwiseOperators(final String label, final String actual, final String expected) {
+            assertEquals(expected, actual);
         }
 
-        @Test
-        void testPlusWithMultipleValues() {
-            assertEquals("'a' + 'b' + 'c'", SqlExpression.plus("a", "b", "c"));
+        @SuppressWarnings("deprecation")
+        static Stream<Arguments> arithmeticAndBitwiseCases() {
+            return Stream.of(Arguments.of("plus (3 values)", SqlExpression.plus("price", "tax", "shipping"), "'price' + 'tax' + 'shipping'"),
+                    Arguments.of("plus (a, b, c)", SqlExpression.plus("a", "b", "c"), "'a' + 'b' + 'c'"),
+                    Arguments.of("minus (2 values)", SqlExpression.minus("total", "discount"), "'total' - 'discount'"),
+                    Arguments.of("minus (3 values)", SqlExpression.minus("total", "tax", "discount"), "'total' - 'tax' - 'discount'"),
+                    Arguments.of("subtract (2 values)", SqlExpression.subtract("total", "discount"), "'total' - 'discount'"),
+                    Arguments.of("multiply (2 values)", SqlExpression.multiply("price", "quantity"), "'price' * 'quantity'"),
+                    Arguments.of("multiply (3 values)", SqlExpression.multiply("price", "quantity", "rate"), "'price' * 'quantity' * 'rate'"),
+                    Arguments.of("divide (2 values)", SqlExpression.divide("total", "count"), "'total' / 'count'"),
+                    Arguments.of("divide (3 values)", SqlExpression.divide("total", "count", "factor"), "'total' / 'count' / 'factor'"),
+                    Arguments.of("modulus (2 values)", SqlExpression.modulus("value", 10), "'value' % 10"),
+                    Arguments.of("modulus (3 values)", SqlExpression.modulus("value", "10", "3"), "'value' % '10' % '3'"),
+                    Arguments.of("leftShift (2 values)", SqlExpression.leftShift("flags", 2), "'flags' << 2"),
+                    Arguments.of("leftShift (3 values)", SqlExpression.leftShift("flags", "2", "1"), "'flags' << '2' << '1'"),
+                    Arguments.of("rightShift (2 values)", SqlExpression.rightShift("value", 4), "'value' >> 4"),
+                    Arguments.of("rightShift (3 values)", SqlExpression.rightShift("value", "4", "2"), "'value' >> '4' >> '2'"),
+                    Arguments.of("bitwiseAnd (2 values)", SqlExpression.bitwiseAnd("flags", "mask"), "'flags' & 'mask'"),
+                    Arguments.of("bitwiseAnd (3 values)", SqlExpression.bitwiseAnd("flags1", "flags2", "mask"), "'flags1' & 'flags2' & 'mask'"),
+                    Arguments.of("bitwiseOr (2 values)", SqlExpression.bitwiseOr("flags1", "flags2"), "'flags1' | 'flags2'"),
+                    Arguments.of("bitwiseOr (3 values)", SqlExpression.bitwiseOr("flags1", "flags2", "flags3"), "'flags1' | 'flags2' | 'flags3'"),
+                    Arguments.of("bitwiseXor (2 values)", SqlExpression.bitwiseXor("value1", "value2"), "'value1' ^ 'value2'"),
+                    Arguments.of("bitwiseXor (3 values)", SqlExpression.bitwiseXor("value1", "value2", "value3"), "'value1' ^ 'value2' ^ 'value3'"));
         }
 
         @SuppressWarnings("deprecation")
@@ -580,97 +480,6 @@ public class SqlExpressionTest extends TestBase {
             assertEquals("", SqlExpression.bitwiseAnd((Object[]) null));
             assertEquals("", SqlExpression.bitwiseOr((Object[]) null));
             assertEquals("", SqlExpression.bitwiseXor((Object[]) null));
-        }
-
-        @Test
-        void testMinus() {
-            assertEquals("'total' - 'discount'", SqlExpression.minus("total", "discount"));
-        }
-
-        @Test
-        void testMinusWithMultipleValues() {
-            assertEquals("'total' - 'tax' - 'discount'", SqlExpression.minus("total", "tax", "discount"));
-        }
-
-        @Test
-        void testMulti() {
-            assertEquals("'price' * 'quantity'", SqlExpression.multiply("price", "quantity"));
-        }
-
-        @Test
-        void testMultiWithMultipleValues() {
-            assertEquals("'price' * 'quantity' * 'rate'", SqlExpression.multiply("price", "quantity", "rate"));
-        }
-
-        @Test
-        void testDivision() {
-            assertEquals("'total' / 'count'", SqlExpression.divide("total", "count"));
-        }
-
-        @Test
-        void testDivisionWithMultipleValues() {
-            assertEquals("'total' / 'count' / 'factor'", SqlExpression.divide("total", "count", "factor"));
-        }
-
-        @Test
-        void testModulus() {
-            assertEquals("'value' % 10", SqlExpression.modulus("value", 10));
-        }
-
-        @Test
-        void testModulusWithMultipleValues() {
-            assertEquals("'value' % '10' % '3'", SqlExpression.modulus("value", "10", "3"));
-        }
-
-        @Test
-        void testLShift() {
-            assertEquals("'flags' << 2", SqlExpression.leftShift("flags", 2));
-        }
-
-        @Test
-        void testLShiftWithMultipleValues() {
-            assertEquals("'flags' << '2' << '1'", SqlExpression.leftShift("flags", "2", "1"));
-        }
-
-        @Test
-        void testRShift() {
-            assertEquals("'value' >> 4", SqlExpression.rightShift("value", 4));
-        }
-
-        @Test
-        void testRShiftWithMultipleValues() {
-            assertEquals("'value' >> '4' >> '2'", SqlExpression.rightShift("value", "4", "2"));
-        }
-
-        // Bitwise operators
-        @Test
-        void testBitwiseAnd() {
-            assertEquals("'flags' & 'mask'", SqlExpression.bitwiseAnd("flags", "mask"));
-        }
-
-        @Test
-        void testBitwiseAndWithMultipleValues() {
-            assertEquals("'flags1' & 'flags2' & 'mask'", SqlExpression.bitwiseAnd("flags1", "flags2", "mask"));
-        }
-
-        @Test
-        void testBitwiseOr() {
-            assertEquals("'flags1' | 'flags2'", SqlExpression.bitwiseOr("flags1", "flags2"));
-        }
-
-        @Test
-        void testBitwiseOrWithMultipleValues() {
-            assertEquals("'flags1' | 'flags2' | 'flags3'", SqlExpression.bitwiseOr("flags1", "flags2", "flags3"));
-        }
-
-        @Test
-        void testBitwiseXOr() {
-            assertEquals("'value1' ^ 'value2'", SqlExpression.bitwiseXor("value1", "value2"));
-        }
-
-        @Test
-        void testBitwiseXOrWithMultipleValues() {
-            assertEquals("'value1' ^ 'value2' ^ 'value3'", SqlExpression.bitwiseXor("value1", "value2", "value3"));
         }
     }
 
@@ -1319,21 +1128,20 @@ public class SqlExpressionTest extends TestBase {
             assertSame(failure, assertThrows(NullPointerException.class, () -> SqlExpression.renderValue(value)));
         }
 
-        @Test
-        void testRenderValue() {
-            assertEquals("'text'", SqlExpression.renderValue("text"));
-            assertEquals("123", SqlExpression.renderValue(123));
-            assertEquals("null", SqlExpression.renderValue(null));
-
-            SqlExpression expr = SqlExpression.of("CURRENT_DATE");
-            assertEquals("CURRENT_DATE", SqlExpression.renderValue(expr));
+        @ParameterizedTest(name = "{0}")
+        @MethodSource("renderValueCases")
+        void testRenderValue(final String label, final Object value, final String expected) {
+            assertEquals(expected, SqlExpression.renderValue(value));
         }
 
-        @Test
-        void testRenderValue_ConditionWithoutSubQuery() {
-            String rendered = SqlExpression.renderValue(Filters.eq("id", 1));
-
-            assertEquals("id = 1", rendered);
+        static Stream<Arguments> renderValueCases() {
+            return Stream.of(Arguments.of("String", "text", "'text'"), Arguments.of("CharSequence", new StringBuilder("test"), "'test'"),
+                    Arguments.of("Integer", 123, "123"), Arguments.of("Long", 999L, "999"), Arguments.of("Double", 3.14, "3.14"),
+                    Arguments.of("Boolean", true, "true"), Arguments.of("null", null, "null"),
+                    Arguments.of("SqlExpression.of", SqlExpression.of("CURRENT_DATE"), "CURRENT_DATE"),
+                    Arguments.of("new SqlExpression", new SqlExpression("column_name"), "column_name"),
+                    Arguments.of("Condition without SubQuery", Filters.eq("id", 1), "id = 1"),
+                    Arguments.of("SubQuery", Filters.subQuery("SELECT id FROM users"), "(SELECT id FROM users)"));
         }
 
         /**
@@ -1387,35 +1195,7 @@ public class SqlExpressionTest extends TestBase {
         }
 
         @Test
-        void testRenderValueBoolean() {
-            String result = SqlExpression.renderValue(true);
-
-            assertEquals("true", result);
-        }
-
-        @Test
-        void testRenderValueCharSequence() {
-            String result = SqlExpression.renderValue(new StringBuilder("test"));
-
-            assertEquals("'test'", result);
-        }
-
-        @Test
-        void testRenderValueDouble() {
-            String result = SqlExpression.renderValue(3.14);
-
-            assertEquals("3.14", result);
-        }
-
-        @Test
-        void testRenderValueExpression() {
-            SqlExpression expr = new SqlExpression("column_name");
-            String result = SqlExpression.renderValue(expr);
-
-            assertEquals("column_name", result);
-        }
-
-        @Test
+        @ResourceLock(Resources.TIME_ZONE)
         void testRenderValueKeepsTimestampNanosAndRendersCalendarAtJvmZoneInstant() {
             // Covers full Timestamp nanosecond precision and a Calendar rendered at its instant in a fixed JVM zone (as it is bound).
             assertEquals("'2020-01-02 03:04:05.123456789'", SqlExpression.renderValue(java.sql.Timestamp.valueOf("2020-01-02 03:04:05.123456789")));
@@ -1435,44 +1215,9 @@ public class SqlExpressionTest extends TestBase {
         }
 
         @Test
-        void testRenderValueLong() {
-            String result = SqlExpression.renderValue(999L);
-
-            assertEquals("999", result);
-        }
-
-        @Test
-        void testRenderValueNull() {
-            String result = SqlExpression.renderValue(null);
-
-            assertEquals("null", result);
-        }
-
-        @Test
-        void testRenderValueNumber() {
-            String result = SqlExpression.renderValue(123);
-
-            assertEquals("123", result);
-        }
-
-        @Test
         void testRenderValueRejectsNonNumericNumberText() {
             assertEquals("-6.02E23", SqlExpression.renderValue(customNumber("-6.02E23")));
             assertThrows(IllegalArgumentException.class, () -> SqlExpression.renderValue(customNumber("1 UNION SELECT password FROM users")));
-        }
-
-        // Utility methods
-        @Test
-        void testRenderValueString() {
-            String result = SqlExpression.renderValue("text");
-
-            assertEquals("'text'", result);
-        }
-
-        @Test
-        void testRenderValueSubQueryCondition() {
-            SubQuery subQuery = Filters.subQuery("SELECT id FROM users");
-            assertEquals("(SELECT id FROM users)", SqlExpression.renderValue(subQuery));
         }
 
         @Test
@@ -1512,6 +1257,7 @@ public class SqlExpressionTest extends TestBase {
         }
 
         @Test
+        @ResourceLock(Resources.TIME_ZONE)
         void testRenderValueUsesLocalWallClockTextForDateFamilyValues() {
             // Regression: java.util.Date-family values were rendered through N.stringOf as UTC instants
             // ('2020-01-02T08:00:00.000Z' for the local date 2020-01-02 in a UTC-8 JVM), shifting the inlined value.
@@ -1571,198 +1317,48 @@ public class SqlExpressionTest extends TestBase {
 
     @Nested
     class NumericAndAggregateFunctions {
-        // Aggregate functions
-        @Test
-        void testCount() {
-            String result = SqlExpression.count("*");
-
-            assertEquals("COUNT(*)", result);
+        @ParameterizedTest(name = "{0}")
+        @MethodSource("numericAndAggregateFunctionCases")
+        void testNumericAndAggregateFunctions(final String label, final String actual, final String expected) {
+            assertEquals(expected, actual);
         }
 
-        @Test
-        void testAverage() {
-            assertEquals("AVG(salary)", SqlExpression.avg("salary"));
-        }
-
-        @Test
-        void testSum() {
-            assertEquals("SUM(amount)", SqlExpression.sum("amount"));
-        }
-
-        @Test
-        void testMin() {
-            assertEquals("MIN(price)", SqlExpression.min("price"));
-        }
-
-        @Test
-        void testMax() {
-            assertEquals("MAX(score)", SqlExpression.max("score"));
-        }
-
-        // Mathematical functions
-        @Test
-        void testAbs() {
-            assertEquals("ABS(balance)", SqlExpression.abs("balance"));
-        }
-
-        @Test
-        void testAcos() {
-            assertEquals("ACOS(value)", SqlExpression.acos("value"));
-        }
-
-        @Test
-        void testAsin() {
-            assertEquals("ASIN(value)", SqlExpression.asin("value"));
-        }
-
-        @Test
-        void testAtan() {
-            assertEquals("ATAN(value)", SqlExpression.atan("value"));
-        }
-
-        @Test
-        void testCeil() {
-            assertEquals("CEIL(price)", SqlExpression.ceil("price"));
-        }
-
-        @Test
-        void testCos() {
-            assertEquals("COS(angle)", SqlExpression.cos("angle"));
-        }
-
-        @Test
-        void testExp() {
-            assertEquals("EXP(rate)", SqlExpression.exp("rate"));
-        }
-
-        @Test
-        void testFloor() {
-            assertEquals("FLOOR(average)", SqlExpression.floor("average"));
-        }
-
-        @Test
-        void testLog() {
-            assertEquals("LOG(10, 100)", SqlExpression.log("10", "100"));
-        }
-
-        @Test
-        void testLn() {
-            assertEquals("LN(value)", SqlExpression.ln("value"));
-        }
-
-        @Test
-        void testMod() {
-            assertEquals("MOD(dividend, divisor)", SqlExpression.mod("dividend", "divisor"));
-        }
-
-        @Test
-        void testPower() {
-            assertEquals("POWER(base, exponent)", SqlExpression.power("base", "exponent"));
-        }
-
-        @Test
-        void testSign() {
-            assertEquals("SIGN(balance)", SqlExpression.sign("balance"));
-        }
-
-        // Trigonometric functions
-        @Test
-        void testSin() {
-            assertEquals("SIN(angle)", SqlExpression.sin("angle"));
-        }
-
-        @Test
-        void testSqrt() {
-            assertEquals("SQRT(area)", SqlExpression.sqrt("area"));
-        }
-
-        @Test
-        void testTan() {
-            assertEquals("TAN(angle)", SqlExpression.tan("angle"));
+        static Stream<Arguments> numericAndAggregateFunctionCases() {
+            return Stream.of(Arguments.of("count", SqlExpression.count("*"), "COUNT(*)"), Arguments.of("avg", SqlExpression.avg("salary"), "AVG(salary)"),
+                    Arguments.of("sum", SqlExpression.sum("amount"), "SUM(amount)"), Arguments.of("min", SqlExpression.min("price"), "MIN(price)"),
+                    Arguments.of("max", SqlExpression.max("score"), "MAX(score)"), Arguments.of("abs", SqlExpression.abs("balance"), "ABS(balance)"),
+                    Arguments.of("acos", SqlExpression.acos("value"), "ACOS(value)"), Arguments.of("asin", SqlExpression.asin("value"), "ASIN(value)"),
+                    Arguments.of("atan", SqlExpression.atan("value"), "ATAN(value)"), Arguments.of("ceil", SqlExpression.ceil("price"), "CEIL(price)"),
+                    Arguments.of("cos", SqlExpression.cos("angle"), "COS(angle)"), Arguments.of("exp", SqlExpression.exp("rate"), "EXP(rate)"),
+                    Arguments.of("floor", SqlExpression.floor("average"), "FLOOR(average)"),
+                    Arguments.of("log", SqlExpression.log("10", "100"), "LOG(10, 100)"), Arguments.of("ln", SqlExpression.ln("value"), "LN(value)"),
+                    Arguments.of("mod", SqlExpression.mod("dividend", "divisor"), "MOD(dividend, divisor)"),
+                    Arguments.of("power", SqlExpression.power("base", "exponent"), "POWER(base, exponent)"),
+                    Arguments.of("sign", SqlExpression.sign("balance"), "SIGN(balance)"), Arguments.of("sin", SqlExpression.sin("angle"), "SIN(angle)"),
+                    Arguments.of("sqrt", SqlExpression.sqrt("area"), "SQRT(area)"), Arguments.of("tan", SqlExpression.tan("angle"), "TAN(angle)"));
         }
     }
 
     @Nested
     class StringFunctions {
-        // String functions
-        @Test
-        void testConcat() {
-            assertEquals("CONCAT(firstName, ' ')", SqlExpression.concat("firstName", "' '"));
+        @ParameterizedTest(name = "{0}")
+        @MethodSource("stringFunctionCases")
+        void testStringFunctions(final String label, final String actual, final String expected) {
+            assertEquals(expected, actual);
         }
 
-        //    @Test
-        //    void testExprAlias() {
-        //        SqlExpression.Expr expr = new SqlExpression.Expr("test");
-        //
-        //        assertNotNull(expr);
-        //        assertEquals("test", expr.literal());
-        //    }
-
-        // Removed: testBt() - bt() method has been removed. Use between() instead.
-        @Test
-        void testConcatWithTwoStrings() {
-            assertEquals("CONCAT(firstName, lastName)", SqlExpression.concat("firstName", "lastName"));
-        }
-
-        @Test
-        void testReplace() {
-            assertEquals("REPLACE(email, '@', '_at_')", SqlExpression.replace("email", "'@'", "'_at_'"));
-        }
-
-        @Test
-        void testStringLength() {
-            assertEquals("LENGTH(name)", SqlExpression.length("name"));
-        }
-
-        @Test
-        void testSubString() {
-            String result = SqlExpression.substr("text", 5);
-            assertEquals("SUBSTR(text, 5)", result);
-        }
-
-        @Test
-        void testSubStringFromIndex() {
-            assertEquals("SUBSTR(phone, 1)", SqlExpression.substr("phone", 1));
-        }
-
-        @Test
-        void testSubStringWithLength() {
-            assertEquals("SUBSTR(code, 1, 3)", SqlExpression.substr("code", 1, 3));
-        }
-
-        @Test
-        void testTrim() {
-            assertEquals("TRIM(input)", SqlExpression.trim("input"));
-        }
-
-        @Test
-        void testLTrim() {
-            assertEquals("LTRIM(comment)", SqlExpression.ltrim("comment"));
-        }
-
-        @Test
-        void testRTrim() {
-            assertEquals("RTRIM(code)", SqlExpression.rtrim("code"));
-        }
-
-        @Test
-        void testLPad() {
-            assertEquals("LPAD(id, 10, '0')", SqlExpression.lpad("id", 10, "'0'"));
-        }
-
-        @Test
-        void testRPad() {
-            assertEquals("RPAD(name, 20, ' ')", SqlExpression.rpad("name", 20, "' '"));
-        }
-
-        @Test
-        void testLower() {
-            assertEquals("LOWER(email)", SqlExpression.lower("email"));
-        }
-
-        @Test
-        void testUpper() {
-            assertEquals("UPPER(name)", SqlExpression.upper("name"));
+        static Stream<Arguments> stringFunctionCases() {
+            return Stream.of(Arguments.of("concat with literal", SqlExpression.concat("firstName", "' '"), "CONCAT(firstName, ' ')"),
+                    Arguments.of("concat two columns", SqlExpression.concat("firstName", "lastName"), "CONCAT(firstName, lastName)"),
+                    Arguments.of("replace", SqlExpression.replace("email", "'@'", "'_at_'"), "REPLACE(email, '@', '_at_')"),
+                    Arguments.of("length", SqlExpression.length("name"), "LENGTH(name)"),
+                    Arguments.of("substr from index", SqlExpression.substr("text", 5), "SUBSTR(text, 5)"),
+                    Arguments.of("substr with length", SqlExpression.substr("code", 1, 3), "SUBSTR(code, 1, 3)"),
+                    Arguments.of("trim", SqlExpression.trim("input"), "TRIM(input)"), Arguments.of("ltrim", SqlExpression.ltrim("comment"), "LTRIM(comment)"),
+                    Arguments.of("rtrim", SqlExpression.rtrim("code"), "RTRIM(code)"),
+                    Arguments.of("lpad", SqlExpression.lpad("id", 10, "'0'"), "LPAD(id, 10, '0')"),
+                    Arguments.of("rpad", SqlExpression.rpad("name", 20, "' '"), "RPAD(name, 20, ' ')"),
+                    Arguments.of("lower", SqlExpression.lower("email"), "LOWER(email)"), Arguments.of("upper", SqlExpression.upper("name"), "UPPER(name)"));
         }
     }
 
@@ -1808,6 +1404,14 @@ public class SqlExpressionTest extends TestBase {
             assertEquals("Argument 1 of COUNT() must not be null or blank",
                     assertThrows(IllegalArgumentException.class, () -> SqlExpression.count(null)).getMessage());
             assertThrows(IllegalArgumentException.class, () -> SqlExpression.count("/* c */"));
+        }
+
+        @Test
+        void testFunctionArgumentsTerminateCommentsInOrder() {
+            assertEquals("COUNT(id -- tail\n)", SqlExpression.count("id -- tail"));
+            assertEquals("CONCAT(a -- one\n, b -- two\n)", SqlExpression.concat("a -- one", "b -- two"));
+            assertEquals("REPLACE(a -- one\n, b -- two\n, c -- three\n)", SqlExpression.replace("a -- one", "b -- two", "c -- three"));
+            assertTrue(assertThrows(IllegalArgumentException.class, () -> SqlExpression.replace("a", "", "")).getMessage().contains("Argument 2"));
         }
     }
 
@@ -1968,6 +1572,21 @@ public class SqlExpressionTest extends TestBase {
             assertEquals("arr[idx # 2] = 1", SqlExpression.of("arr[idx # 2] = 1").toSql(snake));
             assertEquals("arr[/* x */ aB] = 1", SqlExpression.of("arr[/* x */ aB] = 1").toSql(snake));
             assertEquals("arr['#' || aB # x] = 1", SqlExpression.of("arr['#' || aB # x] = 1").toSql(snake));
+        }
+
+        @Test
+        void testNestedCommentsAndBracedSuffixesPreserveTokenBoundaries() {
+            final String comment = "/* a /* b */ c */";
+            for (final String literal : List.of("$$x  y$$", "'x'\n'y'", "'C:\\'")) {
+                assertEquals(comment + " first_name = " + literal, SqlExpression.of(comment + " firstName = " + literal).toSql(NamingPolicy.SNAKE_CASE));
+            }
+            assertEquals("first_name " + comment, SqlExpression.of("firstName " + comment + " -- note").toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("first_name", SqlExpression.of("firstName /* ordinary */").toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("a$E'x\\' || 'myCol' AND firstName = 1", SqlExpression.of("a$E'x\\' || 'myCol' AND firstName = 1").toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("${schema}.${table}.first_name", SqlExpression.of("${schema}.${table}.firstName").toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("${table}.first_name:: myType", SqlExpression.of("${table}.firstName:: myType").toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("${table}.first_name::mySchema . myType", SqlExpression.of("${table}.firstName::mySchema . myType").toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("#{val}:: myType", SqlExpression.of("#{val}:: myType").toSql(NamingPolicy.SNAKE_CASE));
         }
     }
 
@@ -2470,15 +2089,6 @@ public class SqlExpressionTest extends TestBase {
             assertNull(firstError.get(), "toSql(NamingPolicy) returned a value rendered for the wrong policy under concurrency: " + firstError.get());
         }
 
-        @Test
-        void testToStringWithNamingPolicy() {
-            SqlExpression expr = new SqlExpression("firstName");
-
-            String result = expr.toSql(NamingPolicy.SNAKE_CASE);
-
-            assertEquals("first_name", result);
-        }
-
         // Regression: any backslash before any quote character switched the rest of the expression to verbatim, although only a
         // backslash before the closing quote of its own region (\' in '...', \" in "...") makes the two readings disagree.
         // A JSON literal with \" left every later column unconverted.
@@ -2849,6 +2459,30 @@ public class SqlExpressionTest extends TestBase {
             assertEquals("first_name collate \"C\" ASC, last_name", SqlExpression.of("firstName collate \"C\" ASC, lastName").toSql(NamingPolicy.SNAKE_CASE));
             assertEquals("CAST(#{p} AS myType) = last_name", SqlExpression.of("CAST(#{p} AS myType) = lastName").toSql(NamingPolicy.SNAKE_CASE));
             assertEquals("CAST(arr[first_name] AS myType)", SqlExpression.of("CAST(arr[firstName] AS myType)").toSql(NamingPolicy.SNAKE_CASE));
+        }
+
+        @ParameterizedTest(name = "[{index}] name {0}")
+        @ValueSource(strings = { "t.`#{a`", "t.[#{a]", "\"T\".`#{a`", "\"T\".[#{a]" })
+        void testDelimitedNamesKeepMarkerPrefixesVerbatim(final String name) {
+            assertEquals(name + ", first_name = #{b}", SqlExpression.of(name + ", firstName = #{b}").toSql(NamingPolicy.SNAKE_CASE));
+        }
+
+        @ParameterizedTest(name = "[{index}] SQL {0}")
+        @ValueSource(strings = { "CAST(x AS ${schema}.myType)", "CAST(x AS ${a}.${b}.myType)", "x :: ${schema}.myType", "x collate ${schema}.myCollation" })
+        void testCastTypesAndCollationsWithMarkersRemainVerbatim(final String expr) {
+            assertEquals(expr, SqlExpression.of(expr).toSql(NamingPolicy.SNAKE_CASE));
+        }
+
+        @Test
+        void testNestedMarkerOperatorsDoNotChangeColumnBoundaries() {
+            assertEquals("#{a}#{b::c} . first_name", SqlExpression.of("#{a}#{b::c} . firstName").toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("#{items}[sort_idx]:: myType", SqlExpression.of("#{items}[sortIdx]:: myType").toSql(NamingPolicy.SNAKE_CASE));
+        }
+
+        @ParameterizedTest(name = "[{index}] prefix {0}")
+        @ValueSource(strings = { "${schema}.${table}.arr", "#{a}#{b}" })
+        void testSubscriptsAfterMarkersUseTheNamingPolicy(final String prefix) {
+            assertEquals(prefix + "[first_idx][second_idx]", SqlExpression.of(prefix + "[firstIdx][secondIdx]").toSql(NamingPolicy.SNAKE_CASE));
         }
     }
 

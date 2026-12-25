@@ -2,6 +2,7 @@ package com.landawn.abacus.query.condition;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
@@ -85,6 +86,17 @@ public class AbstractBetweenTest extends TestBase {
     }
 
     @Test
+    void testRangeChecksEntireMinimumBeforeMaximum() {
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> new Between("age", SqlExpression.of(""), null)).getMessage()
+                .contains("minValue must not be a blank SqlExpression"));
+
+        final Object[] cyclicMinimum = new Object[1];
+        cyclicMinimum[0] = cyclicMinimum;
+        assertTrue(
+                assertThrows(IllegalArgumentException.class, () -> new NotBetween("age", cyclicMinimum, null)).getMessage().contains("Cyclic object arrays"));
+    }
+
+    @Test
     void testGetPropName() {
         final TestAbstractBetween condition = new TestAbstractBetween("age", 18, 65);
 
@@ -103,6 +115,26 @@ public class AbstractBetweenTest extends TestBase {
         final TestAbstractBetween condition = new TestAbstractBetween("age", 18, 65);
 
         assertEquals(Integer.valueOf(65), condition.maxValue());
+    }
+
+    @Test
+    void testMinMaxValueAsOnUninitializedBetweenAndNotBetweenReturnNull() {
+        final Between emptyBetween = new Between();
+        final NotBetween emptyNotBetween = new NotBetween();
+
+        assertNull(emptyBetween.minValueAs(Integer.class));
+        assertNull(emptyBetween.maxValueAs(String.class));
+        assertNull(emptyNotBetween.minValueAs(Date.class));
+        assertNull(emptyNotBetween.maxValueAs(byte[].class));
+        assertEquals(0, emptyBetween.minValueAs(int.class));
+        assertEquals(0L, emptyBetween.maxValueAs(long.class));
+        assertEquals(false, emptyNotBetween.minValueAs(boolean.class));
+        assertEquals(0.0, emptyNotBetween.maxValueAs(double.class));
+
+        assertThrows(IllegalArgumentException.class, () -> emptyBetween.minValueAs(null));
+        assertThrows(IllegalArgumentException.class, () -> emptyBetween.maxValueAs(null));
+        assertThrows(IllegalArgumentException.class, () -> emptyNotBetween.minValueAs(null));
+        assertThrows(IllegalArgumentException.class, () -> emptyNotBetween.maxValueAs(null));
     }
 
     @Test
@@ -130,20 +162,20 @@ public class AbstractBetweenTest extends TestBase {
 
     @Test
     void testMutableDateBoundsAreSnapshottedAndDefensivelyExposed() {
-        final java.util.Date min = new java.util.Date(0L);
-        final java.util.Date max = new java.util.Date(1_000L);
+        final Date min = new Date(0L);
+        final Date max = new Date(1_000L);
         final TestAbstractBetween condition = new TestAbstractBetween("createdAt", min, max);
         final int hash = condition.hashCode();
 
         min.setTime(2_000L);
         max.setTime(3_000L);
-        ((java.util.Date) condition.minValue()).setTime(4_000L);
-        ((java.util.Date) condition.parameters().get(1)).setTime(5_000L);
+        ((Date) condition.minValue()).setTime(4_000L);
+        ((Date) condition.parameters().get(1)).setTime(5_000L);
 
-        assertEquals(new TestAbstractBetween("createdAt", new java.util.Date(0L), new java.util.Date(1_000L)), condition);
+        assertEquals(new TestAbstractBetween("createdAt", new Date(0L), new Date(1_000L)), condition);
         assertEquals(hash, condition.hashCode());
-        assertEquals(0L, ((java.util.Date) condition.minValue()).getTime());
-        assertEquals(1_000L, ((java.util.Date) condition.parameters().get(1)).getTime());
+        assertEquals(0L, ((Date) condition.minValue()).getTime());
+        assertEquals(1_000L, ((Date) condition.parameters().get(1)).getTime());
     }
 
     @Test
@@ -288,7 +320,7 @@ public class AbstractBetweenTest extends TestBase {
     void testUninitializedParametersAreEmptyAndTypedAccessorsValidateType() {
         final EmptyAbstractBetween empty = new EmptyAbstractBetween();
         assertTrue(empty.parameters().isEmpty());
-        final java.util.List<Object> out = new java.util.ArrayList<>();
+        final List<Object> out = new ArrayList<>();
         empty.appendParametersTo(out);
         assertTrue(out.isEmpty());
 
@@ -375,65 +407,34 @@ public class AbstractBetweenTest extends TestBase {
     @Test
     void testAppendParametersToCoversScalarsMutableArraysAndSubQueries() {
         final Between scalar = new Between("age", 18, 65);
-        final List<Object> scalarOut = new java.util.ArrayList<>();
+        final List<Object> scalarOut = new ArrayList<>();
         scalar.appendParametersTo(scalarOut);
         assertEquals(List.of(18, 65), scalarOut);
         assertEquals(List.of("x", 18, 65, "y"), Filters.and(Filters.eq("a", "x"), scalar, Filters.eq("b", "y")).parameters());
 
         // Mutable array bounds produce fresh copies per appendParametersTo call.
         final Between arrayBounds = new Between("bin", new byte[] { 1 }, new byte[] { 2 });
-        final List<Object> arrayOut1 = new java.util.ArrayList<>();
+        final List<Object> arrayOut1 = new ArrayList<>();
         arrayBounds.appendParametersTo(arrayOut1);
         ((byte[]) arrayOut1.get(0))[0] = 9;
-        final List<Object> arrayOut2 = new java.util.ArrayList<>();
+        final List<Object> arrayOut2 = new ArrayList<>();
         arrayBounds.appendParametersTo(arrayOut2);
-        assertTrue(Arrays.equals(new byte[] { 1 }, (byte[]) arrayOut2.get(0)));
-        assertTrue(Arrays.equals(new byte[] { 2 }, (byte[]) arrayOut2.get(1)));
+        assertArrayEquals(new byte[] { 1 }, (byte[]) arrayOut2.get(0));
+        assertArrayEquals(new byte[] { 2 }, (byte[]) arrayOut2.get(1));
 
         // SubQuery bounds recurse through appendParametersOf.
         final SubQuery minSub = Filters.subQuery("t", List.of("lo"), Filters.eq("k", "min"));
         final SubQuery maxSub = Filters.subQuery("t", List.of("hi"), Filters.eq("k", "max"));
         final Between subBounds = new Between("score", minSub, maxSub);
-        final List<Object> subOut = new java.util.ArrayList<>();
+        final List<Object> subOut = new ArrayList<>();
         subBounds.appendParametersTo(subOut);
         assertEquals(List.of("min", "max"), subOut);
         assertEquals(List.of(0, "min", "max", 1), Filters.and(Filters.eq("a", 0), subBounds, Filters.eq("b", 1)).parameters());
 
         // Uninitialized default-constructed instance appends no parameters, matching parameters().
-        final List<Object> emptyOut = new java.util.ArrayList<>();
+        final List<Object> emptyOut = new ArrayList<>();
         new EmptyAbstractBetween().appendParametersTo(emptyOut);
         assertTrue(emptyOut.isEmpty());
-    }
-
-    @Test
-    void testRangeChecksEntireMinimumBeforeMaximum() {
-        assertTrue(assertThrows(IllegalArgumentException.class, () -> new Between("age", SqlExpression.of(""), null)).getMessage()
-                .contains("minValue must not be a blank SqlExpression"));
-
-        final Object[] cyclicMinimum = new Object[1];
-        cyclicMinimum[0] = cyclicMinimum;
-        assertTrue(
-                assertThrows(IllegalArgumentException.class, () -> new NotBetween("age", cyclicMinimum, null)).getMessage().contains("Cyclic object arrays"));
-    }
-
-    @Test
-    void testMinMaxValueAsOnUninitializedBetweenAndNotBetweenReturnNull() {
-        final Between emptyBetween = new Between();
-        final NotBetween emptyNotBetween = new NotBetween();
-
-        assertNull(emptyBetween.minValueAs(Integer.class));
-        assertNull(emptyBetween.maxValueAs(String.class));
-        assertNull(emptyNotBetween.minValueAs(Date.class));
-        assertNull(emptyNotBetween.maxValueAs(byte[].class));
-        assertEquals(0, emptyBetween.minValueAs(int.class));
-        assertEquals(0L, emptyBetween.maxValueAs(long.class));
-        assertEquals(false, emptyNotBetween.minValueAs(boolean.class));
-        assertEquals(0.0, emptyNotBetween.maxValueAs(double.class));
-
-        assertThrows(IllegalArgumentException.class, () -> emptyBetween.minValueAs(null));
-        assertThrows(IllegalArgumentException.class, () -> emptyBetween.maxValueAs(null));
-        assertThrows(IllegalArgumentException.class, () -> emptyNotBetween.minValueAs(null));
-        assertThrows(IllegalArgumentException.class, () -> emptyNotBetween.maxValueAs(null));
     }
 
     @Test
@@ -488,10 +489,10 @@ public class AbstractBetweenTest extends TestBase {
      */
     @Test
     void testToString_DateBoundsAreQuoted() {
-        final TestAbstractBetween condition = new TestAbstractBetween("orderDate", new java.util.Date(0L), new java.util.Date(86400000L));
+        final TestAbstractBetween condition = new TestAbstractBetween("orderDate", new Date(0L), new Date(86400000L));
         final String sql = condition.toSql(NamingPolicy.NO_CHANGE);
         assertTrue(sql.contains("'"), "Date bounds must be quoted, got: " + sql);
-        assertTrue(!sql.contains("Wed Dec") && !sql.contains("Thu Jan") && !sql.contains("PST"),
+        assertFalse(sql.contains("Wed Dec") || sql.contains("Thu Jan") || sql.contains("PST"),
                 "Output must not contain Java's Date.toString() form, got: " + sql);
     }
 

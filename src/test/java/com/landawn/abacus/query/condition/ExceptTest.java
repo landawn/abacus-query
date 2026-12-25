@@ -9,8 +9,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import com.landawn.abacus.TestBase;
 import com.landawn.abacus.query.Filters;
@@ -24,6 +28,7 @@ public class ExceptTest extends TestBase {
         Except except = new Except(subQuery);
         assertNotNull(except);
         assertEquals(Operator.EXCEPT, except.operator());
+        assertEquals(subQuery, except.condition());
     }
 
     @Test
@@ -49,78 +54,45 @@ public class ExceptTest extends TestBase {
         assertNull(except.subQuery());
     }
 
-    @Test
-    void testParameters() {
-        SubQuery subQuery = Filters.subQuery("SELECT skill_id FROM job_requirements WHERE job_id = 123");
-        Except except = new Except(subQuery);
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("parameterCases")
+    void testParameters(final String description, final Except except, final List<Object> expectedParameters) {
         List<Object> params = except.parameters();
-        // Raw SQL SubQuery has no parameters
-        assertEquals(0, params.size());
+        assertNotNull(params);
+        assertEquals(expectedParameters, params);
     }
 
     @Test
     void testExcludesRowsForOrdersRecentSalesAndManagement() {
-        // Find active customers who haven't placed orders
         SubQuery customersWithOrders = Filters.subQuery("orders", Arrays.asList("DISTINCT customer_id"), Filters.ge("order_date", "2023-01-01"));
         Except activeWithoutOrders = Filters.except(customersWithOrders);
+        assertEquals(List.of("2023-01-01"), activeWithoutOrders.parameters());
 
-        assertNotNull(activeWithoutOrders);
-        var params = activeWithoutOrders.parameters();
-        assertTrue(params.contains("2023-01-01"));
-
-        // Find products not sold recently
         SubQuery recentlySold = Filters.subQuery("order_items oi JOIN orders o ON oi.order_id = o.id", Arrays.asList("oi.product_id"),
                 Filters.gt("o.order_date", "2023-06-01"));
         Except notRecentlySold = Filters.except(recentlySold);
+        assertEquals(List.of("2023-06-01"), notRecentlySold.parameters());
 
-        assertNotNull(notRecentlySold);
-
-        // Find employees not in management
         SubQuery managers = Filters.subQuery("employees", Arrays.asList("employee_id"),
                 Filters.or(Filters.eq("is_manager", true), Filters.like("title", "%Manager%"), Filters.like("title", "%Director%")));
         Except nonManagement = Filters.except(managers);
-
-        assertNotNull(nonManagement);
-        params = nonManagement.parameters();
-        assertEquals(3, params.size());
+        assertEquals(List.of(true, "%Manager%", "%Director%"), nonManagement.parameters());
     }
 
     @Test
     void testExceptVsMinus() {
-        // EXCEPT and MINUS are equivalent in some databases
         SubQuery subQuery = Filters.subQuery("SELECT id FROM temp");
 
         Except except = Filters.except(subQuery);
         Minus minus = Filters.minus(subQuery);
 
-        // Both should work similarly
         assertEquals(Operator.EXCEPT, except.operator());
         assertEquals(Operator.MINUS, minus.operator());
-
-        // Same subquery
         assertEquals(except.condition(), minus.condition());
     }
 
     @Test
-    void testExceptWithComplexSubQuery() {
-        // Complex subquery with multiple conditions and joins
-        SubQuery complexSubQuery = Filters.subQuery("users u JOIN departments d ON u.dept_id = d.id", Arrays.asList("u.id"),
-                Filters.and(Filters.eq("d.location", "Remote"), Filters.or(Filters.eq("u.type", "contractor"), Filters.lt("u.hire_date", "2020-01-01")),
-                        Filters.ne("u.status", "active")));
-
-        Except except = Filters.except(complexSubQuery);
-
-        var params = except.parameters();
-        assertEquals(4, params.size());
-        assertTrue(params.contains("Remote"));
-        assertTrue(params.contains("contractor"));
-        assertTrue(params.contains("2020-01-01"));
-        assertTrue(params.contains("active"));
-    }
-
-    @Test
     void testExceptWithCriteria() {
-        // Test EXCEPT in a complete criteria
         SubQuery excludedUsers = Filters.subQuery("SELECT user_id FROM banned_users");
 
         Criteria criteria = Criteria.builder().where(Filters.eq("status", "active")).except(excludedUsers).build();
@@ -131,27 +103,12 @@ public class ExceptTest extends TestBase {
     }
 
     @Test
-    void testSetDifference() {
-        SubQuery customersWithOrders = Filters.subQuery("SELECT DISTINCT customer_id FROM orders");
-        Except except = new Except(customersWithOrders);
-        assertNotNull(except);
-        assertEquals(Operator.EXCEPT, except.operator());
-    }
-
-    @Test
     void testToString() {
         SubQuery subQuery = Filters.subQuery("SELECT product_id FROM sales");
         Except except = new Except(subQuery);
-        String result = except.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(result.contains("EXCEPT"));
-    }
 
-    @Test
-    void testToString_NoArgs() {
-        SubQuery subQuery = Filters.subQuery("SELECT product_id FROM sales");
-        Except except = new Except(subQuery);
-        String result = except.toString();
-        assertTrue(result.contains("EXCEPT"));
+        assertTrue(except.toSql(NamingPolicy.NO_CHANGE).contains("EXCEPT"));
+        assertTrue(except.toString().contains("EXCEPT"));
     }
 
     @Test
@@ -159,15 +116,7 @@ public class ExceptTest extends TestBase {
         SubQuery subQuery = Filters.subQuery("SELECT userId FROM bannedUsers");
         Except except = Filters.except(subQuery);
 
-        String result = except.toSql(NamingPolicy.SNAKE_CASE);
-        assertTrue(result.contains("EXCEPT"));
-    }
-
-    @Test
-    void testFindMissingRecords() {
-        SubQuery soldProducts = Filters.subQuery("order_items", List.of("product_id"), new GreaterThan("order_date", "2024-01-01"));
-        Except except = new Except(soldProducts);
-        assertEquals(1, except.parameters().size());
+        assertTrue(except.toSql(NamingPolicy.SNAKE_CASE).contains("EXCEPT"));
     }
 
     @Test
@@ -192,47 +141,21 @@ public class ExceptTest extends TestBase {
         assertEquals(except1, except1);
         assertEquals(except1, except2);
         assertNotEquals(except1, except3);
+        assertNotEquals(except1, new Union(subQuery1));
         assertNotEquals(except1, null);
+        assertNotEquals(null, except1);
         assertNotEquals(except1, "string");
     }
 
-    @Test
-    void testEquals_DifferentClass() {
-        SubQuery subQuery = Filters.subQuery("SELECT id FROM table1");
-        Except except = new Except(subQuery);
-        assertNotEquals(except, "not an Except");
-        assertNotEquals(except, new Union(subQuery));
-    }
-
-    @Test
-    void testEquals_DifferentSubQueries() {
-        SubQuery subQuery1 = Filters.subQuery("SELECT id FROM table1");
-        SubQuery subQuery2 = Filters.subQuery("SELECT id FROM table2");
-        Except except1 = new Except(subQuery1);
-        Except except2 = new Except(subQuery2);
-        assertNotEquals(except1, except2);
-    }
-
-    @Test
-    void testEquals_EqualObjects() {
-        SubQuery subQuery1 = Filters.subQuery("SELECT id FROM table1");
-        SubQuery subQuery2 = Filters.subQuery("SELECT id FROM table1");
-        Except except1 = new Except(subQuery1);
-        Except except2 = new Except(subQuery2);
-        assertEquals(except1, except2);
-    }
-
-    @Test
-    void testEquals_Null() {
-        SubQuery subQuery = Filters.subQuery("SELECT id FROM table1");
-        Except except = new Except(subQuery);
-        assertNotEquals(null, except);
-    }
-
-    @Test
-    void testEquals_SameObject() {
-        SubQuery subQuery = Filters.subQuery("SELECT id FROM table1");
-        Except except = new Except(subQuery);
-        assertEquals(except, except);
+    private static Stream<Arguments> parameterCases() {
+        return Stream.of(
+                Arguments.of("Raw SQL has empty parameters", new Except(Filters.subQuery("SELECT skill_id FROM job_requirements WHERE job_id = 123")),
+                        List.of()),
+                Arguments.of("Single WHERE condition via constructor",
+                        new Except(Filters.subQuery("order_items", List.of("product_id"), new GreaterThan("order_date", "2024-01-01"))), List.of("2024-01-01")),
+                Arguments.of("Complex subquery with joins and nested AND/OR", Filters.except(Filters.subQuery("users u JOIN departments d ON u.dept_id = d.id",
+                        Arrays.asList("u.id"), Filters.and(Filters.eq("d.location", "Remote"),
+                                Filters.or(Filters.eq("u.type", "contractor"), Filters.lt("u.hire_date", "2020-01-01")), Filters.ne("u.status", "active")))),
+                        List.of("Remote", "contractor", "2020-01-01", "active")));
     }
 }

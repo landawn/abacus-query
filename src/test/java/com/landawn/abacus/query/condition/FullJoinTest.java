@@ -61,10 +61,10 @@ public class FullJoinTest extends TestBase {
     }
 
     @Test
-    @SuppressWarnings("deprecation")
-    void testDeprecatedSingleArgConstructorAlwaysThrows() {
+    void testConstructorRejectsNullCondition() {
         final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new FullJoin("orders", (Condition) null));
         assertTrue(ex.getMessage().contains("FULL JOIN requires a non-null ON/USING predicate"), ex.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> new FullJoin(Arrays.asList("departments", "teams"), null));
 
         // The advertised alternatives work.
         assertEquals("FULL JOIN orders ON a.id = b.id", new FullJoin("orders", ON_AB).toSql(NamingPolicy.NO_CHANGE));
@@ -72,7 +72,6 @@ public class FullJoinTest extends TestBase {
     }
 
     @Test
-    @SuppressWarnings("deprecation")
     void testEntityValidationPrecedesPredicateCheck() {
         // A null/blank entity is reported as such, not as a missing join predicate.
         final String entityMessage = "must not be null, empty, or blank";
@@ -85,7 +84,6 @@ public class FullJoinTest extends TestBase {
         assertTrue(ex.getMessage().contains(entityMessage), ex.getMessage());
     }
 
-    @SuppressWarnings("deprecation")
     @Test
     void testUnterminatedBlockCommentInJoinEntityIsRejected() {
         // An open "/*" in the entity would comment out the ON predicate and everything rendered after the join.
@@ -139,16 +137,6 @@ public class FullJoinTest extends TestBase {
     }
 
     @Test
-    @SuppressWarnings("deprecation")
-    void testGetCondition_Null() {
-        // A FULL JOIN can no longer be condition-less: the single-argument form always throws.
-        final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new FullJoin("departments", (Condition) null));
-        assertTrue(ex.getMessage().contains("FULL JOIN requires a non-null ON/USING predicate"), ex.getMessage());
-        assertThrows(IllegalArgumentException.class, () -> new FullJoin("departments", null));
-        assertThrows(IllegalArgumentException.class, () -> new FullJoin(Arrays.asList("departments", "teams"), null));
-    }
-
-    @Test
     void testParameters() {
         Between between = Filters.between("salary", 40000, 80000);
         FullJoin join = Filters.fullJoin("employees", between);
@@ -185,13 +173,6 @@ public class FullJoinTest extends TestBase {
     }
 
     @Test
-    void testAllRowsFromBothTables() {
-        FullJoin join = new FullJoin("orders", new Equal("users.id", "orders.user_id"));
-        assertNotNull(join);
-        assertEquals(Operator.FULL_JOIN, join.operator());
-    }
-
-    @Test
     void testJoinConditionCombinesActiveAndUnclosedDepartments() {
         Or complexCondition = Filters.or(Filters.and(Filters.eq("dept.active", true), Filters.isNotNull("emp.id")), Filters.isNull("dept.closed_date"));
 
@@ -215,35 +196,13 @@ public class FullJoinTest extends TestBase {
     }
 
     @Test
-    void testReconcileTwoDataSources() {
-        FullJoin join = new FullJoin("external_users", new Equal("internal_users.email", "external_users.email"));
-        assertNotNull(join.condition());
-        assertEquals(Operator.FULL_JOIN, join.operator());
-    }
-
-    @Test
     void testToString() {
         FullJoin join = Filters.fullJoin("orders", ON_AB);
         String result = join.toString();
 
         assertTrue(result.contains("FULL JOIN"));
         assertTrue(result.contains("orders"));
-    }
-
-    @Test
-    void testToString_Simple() {
-        FullJoin join = new FullJoin("departments", ON_AB);
-        String result = join.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(result.contains("FULL JOIN"));
-        assertTrue(result.contains("departments"));
-    }
-
-    @Test
-    void testToString_WithCondition() {
-        FullJoin join = new FullJoin("employees", new Equal("departments.id", "employees.dept_id"));
-        String result = join.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(result.contains("FULL JOIN"));
-        assertTrue(result.contains("employees"));
+        assertEquals(result, join.toSql(NamingPolicy.NO_CHANGE));
     }
 
     @Test
@@ -286,13 +245,6 @@ public class FullJoinTest extends TestBase {
     }
 
     @Test
-    void testFindDataMismatches() {
-        FullJoin join = new FullJoin("warehouse_inventory", new Equal("online_inventory.product_id", "warehouse_inventory.product_id"));
-        assertNotNull(join.condition());
-        assertEquals(Operator.FULL_JOIN, join.operator());
-    }
-
-    @Test
     void testHashCode() {
         FullJoin join1 = new FullJoin("orders", new Equal("a", "b"));
         FullJoin join2 = new FullJoin("orders", new Equal("a", "b"));
@@ -315,31 +267,5 @@ public class FullJoinTest extends TestBase {
         assertNotEquals(join1, join4); // Different condition
         assertNotEquals(join1, null);
         assertNotEquals(join1, "string");
-    }
-
-    @Test
-    void testEquals_DifferentEntities() {
-        FullJoin join1 = new FullJoin("orders", ON_AB);
-        FullJoin join2 = new FullJoin("products", ON_AB);
-        assertNotEquals(join1, join2);
-    }
-
-    @Test
-    void testEquals_EqualObjects() {
-        FullJoin join1 = new FullJoin("orders o", new Equal("a", "b"));
-        FullJoin join2 = new FullJoin("orders o", new Equal("a", "b"));
-        assertEquals(join1, join2);
-    }
-
-    @Test
-    void testEquals_Null() {
-        FullJoin join = new FullJoin("orders", ON_AB);
-        assertNotEquals(null, join);
-    }
-
-    @Test
-    void testEquals_SameObject() {
-        FullJoin join = new FullJoin("orders", ON_AB);
-        assertEquals(join, join);
     }
 }

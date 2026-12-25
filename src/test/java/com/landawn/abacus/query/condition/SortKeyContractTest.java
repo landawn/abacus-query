@@ -10,11 +10,12 @@ import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
+import com.landawn.abacus.TestBase;
 import com.landawn.abacus.query.Filters;
 import com.landawn.abacus.query.SortDirection;
 
 /** Validation and rendering of sort keys shared by GROUP BY, ORDER BY and Criteria. */
-class SortKeyContractTest {
+class SortKeyContractTest extends TestBase {
 
     @Test
     void testSortKeyAllowsBareKeywordsButRejectsGluedQuotedOperands() {

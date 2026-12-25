@@ -42,7 +42,7 @@ public class ConditionTest extends TestBase {
     }
 
     @Test
-    void testGetOperatorConsistency() {
+    void testOperatorConsistency() {
         // Same condition type should always return same operator
         Condition eq1 = Filters.eq("field1", "value1");
         Condition eq2 = Filters.eq("field2", "value2");
@@ -54,7 +54,7 @@ public class ConditionTest extends TestBase {
     }
 
     @Test
-    void testGetOperatorNeverReturnsNull() {
+    void testOperatorNeverReturnsNull() {
         assertNotNull(simpleCondition.operator());
         assertNotNull(complexCondition.operator());
 
@@ -66,52 +66,9 @@ public class ConditionTest extends TestBase {
     }
 
     @Test
-    void testGetOperatorReturnsCorrectOperator() {
+    void testOperatorReturnsCorrectOperator() {
         assertEquals(Operator.EQUAL, simpleCondition.operator());
         assertEquals(Operator.AND, complexCondition.operator());
-    }
-
-    @Test
-    void testConditionWithEmptyStringParameters() {
-        Condition emptyCondition = Filters.eq("field", "");
-
-        assertNotNull(emptyCondition);
-        List<Object> params = emptyCondition.parameters();
-        assertEquals(1, params.size());
-        assertEquals("", params.get(0));
-    }
-
-    @Test
-    void testConditionWithLargeParameterList() {
-        // Create condition with many parameters
-        List<Integer> largeList = Arrays.asList(1, 2, 3, 4, 5, 6, 7, 8, 9, 10);
-        Condition inCondition = Filters.in("id", largeList);
-
-        List<Object> params = inCondition.parameters();
-        assertEquals(largeList.size(), params.size());
-    }
-
-    @Test
-    void testConditionWithNullParameters() {
-        Condition nullCondition = Filters.eq("field", null);
-
-        assertNotNull(nullCondition);
-        assertEquals(Operator.EQUAL, nullCondition.operator());
-
-        List<Object> params = nullCondition.parameters();
-        assertEquals(0, params.size());
-    }
-
-    @Test
-    void testParameterManagementWithComposableOperations() {
-        ComposableCondition condition1 = Filters.eq("name", "John");
-        ComposableCondition condition2 = Filters.gt("age", 25);
-        Condition combined = condition1.and(condition2);
-
-        List<Object> params = combined.parameters();
-        assertEquals(2, params.size());
-        assertTrue(params.contains("John"));
-        assertTrue(params.contains(25));
     }
 
     @Test
@@ -148,12 +105,24 @@ public class ConditionTest extends TestBase {
     }
 
     @Test
-    void testParametersWithComplexCondition() {
-        List<Object> params = complexCondition.parameters();
+    void testParametersWithEmptyStringValue() {
+        Condition emptyCondition = Filters.eq("field", "");
 
-        // Complex condition should contain parameters from all sub-conditions
-        assertTrue(params.contains(18));
-        assertTrue(params.contains("active"));
+        assertNotNull(emptyCondition);
+        List<Object> params = emptyCondition.parameters();
+        assertEquals(1, params.size());
+        assertEquals("", params.get(0));
+    }
+
+    @Test
+    void testParametersWithNullValue() {
+        Condition nullCondition = Filters.eq("field", null);
+
+        assertNotNull(nullCondition);
+        assertEquals(Operator.EQUAL, nullCondition.operator());
+
+        List<Object> params = nullCondition.parameters();
+        assertEquals(0, params.size());
     }
 
     @Test
@@ -169,21 +138,49 @@ public class ConditionTest extends TestBase {
     }
 
     @Test
+    void testParametersWithLargeInList() {
+        // Create condition with many parameters
+        List<Integer> largeList = Arrays.asList(1, 2, 3, 4, 5, 6, 7, 8, 9, 10);
+        Condition inCondition = Filters.in("id", largeList);
+
+        List<Object> params = inCondition.parameters();
+        assertEquals(largeList.size(), params.size());
+    }
+
+    @Test
+    void testParametersWithComplexCondition() {
+        List<Object> params = complexCondition.parameters();
+
+        // Complex condition should contain parameters from all sub-conditions
+        assertTrue(params.contains(18));
+        assertTrue(params.contains("active"));
+    }
+
+    @Test
+    void testParametersWithComposableOperations() {
+        ComposableCondition condition1 = Filters.eq("name", "John");
+        ComposableCondition condition2 = Filters.gt("age", 25);
+        Condition combined = condition1.and(condition2);
+
+        List<Object> params = combined.parameters();
+        assertEquals(2, params.size());
+        assertTrue(params.contains("John"));
+        assertTrue(params.contains(25));
+    }
+
+    @Test
     void testToSqlIsAHardRename() throws NoSuchMethodException {
         assertEquals(String.class, Condition.class.getMethod("toSql", NamingPolicy.class).getReturnType());
         assertThrows(NoSuchMethodException.class, () -> Condition.class.getMethod("toString", NamingPolicy.class));
     }
 
     @Test
-    void testToSqlWithComplexCondition() {
-        String result = complexCondition.toSql(NamingPolicy.SNAKE_CASE);
+    void testToSqlWithNamingPolicy() {
+        String result = simpleCondition.toSql(NamingPolicy.SNAKE_CASE);
 
         assertNotNull(result);
         assertFalse(result.isEmpty());
-        // Should contain elements from all sub-conditions
-        assertTrue(result.contains("age"));
-        assertTrue(result.contains("status"));
-        assertTrue(result.contains("AND"));
+        assertTrue(result.contains("name"));
     }
 
     @Test
@@ -204,11 +201,14 @@ public class ConditionTest extends TestBase {
     }
 
     @Test
-    void testToSqlWithNamingPolicy() {
-        String result = simpleCondition.toSql(NamingPolicy.SNAKE_CASE);
+    void testToSqlWithComplexCondition() {
+        String result = complexCondition.toSql(NamingPolicy.SNAKE_CASE);
 
         assertNotNull(result);
         assertFalse(result.isEmpty());
-        assertTrue(result.contains("name"));
+        // Should contain elements from all sub-conditions
+        assertTrue(result.contains("age"));
+        assertTrue(result.contains("status"));
+        assertTrue(result.contains("AND"));
     }
 }

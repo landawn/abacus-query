@@ -36,11 +36,15 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
+import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import com.landawn.abacus.TestBase;
 import com.landawn.abacus.annotation.Column;
@@ -523,6 +527,44 @@ public class SqlBuilderTest extends TestBase {
             final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> PSC.select("*").from("users").append(Filters.expr(" ")));
             assertTrue(ex.getMessage().contains("a blank expression is not a predicate"), ex.getMessage());
         }
+
+        @Test
+        void testNegationsAndJunctionsShareTheSameDepthSafeTraversal() {
+            final int depth = 10_000;
+            Condition tree = Filters.eq("id", 0);
+            Condition chain = tree;
+            for (int i = 1; i <= depth; i++) {
+                tree = Filters.not(Filters.and(tree, Filters.eq("id", i)));
+                chain = Filters.not(chain);
+            }
+            final String expected = "SELECT * FROM t WHERE " + "NOT ((".repeat(depth) + "id = ?" + ") AND (id = ?))".repeat(depth);
+            assertSql(expected, IntStream.rangeClosed(0, depth).boxed().toList(), PSC.select("*").from("t").where(tree).build());
+            assertSql("SELECT * FROM t WHERE " + "NOT (".repeat(depth) + "id = :id" + ")".repeat(depth), List.of(0),
+                    NSC.select("*").from("t").where(chain).build());
+
+            final Condition singleton = new Junction(Operator.AND, Filters.not(Filters.not(new Junction(Operator.OR))));
+            assertSql("SELECT * FROM t WHERE (NOT (NOT (1 = 0))) OR (NOT ((id = :id) AND (NOT (id = :id_2))))", List.of(1, 2),
+                    NSC.select("*")
+                            .from("t")
+                            .where(Filters.or(singleton, Filters.not(Filters.and(Filters.eq("id", 1), Filters.not(Filters.eq("id", 2))))))
+                            .build());
+        }
+
+        @Test
+        void testNestedJunctionsPreserveGroupingAndBindingOrderWithoutRecursion() {
+            final int size = 10_000;
+            Condition tree = Filters.eq("id", 0);
+            final StringBuilder sql = new StringBuilder("SELECT * FROM t WHERE ").append("(".repeat(size - 1)).append("id = ?");
+            for (int i = 1; i < size; i++) {
+                final Condition next = Filters.eq("id", i);
+                tree = i % 2 == 0 ? Filters.and(tree, next) : Filters.or(tree, next);
+                sql.append(i % 2 == 0 ? ") AND (id = ?)" : ") OR (id = ?)");
+            }
+            assertSql(sql.toString(), IntStream.range(0, size).boxed().toList(), PSC.select("*").from("t").where(tree).build());
+
+            final Junction nested = new Junction(Operator.AND, new Junction(Operator.OR), new Junction(Operator.AND, Filters.eq("k", 7)));
+            assertSql("SELECT * FROM t WHERE (1 = 0) AND (k = :k)", List.of(7), NSC.select("*").from("t").where(nested).build());
+        }
     }
 
     @Nested
@@ -584,12 +626,6 @@ public class SqlBuilderTest extends TestBase {
             String sql = PSC.select("*").from("users").where(Filters.notBetween("age", 18, 65)).build().query();
 
             assertEquals("SELECT * FROM users WHERE age NOT BETWEEN ? AND ?", sql);
-        }
-
-        @Test
-        void testWhereBetween() {
-            String sql = PSC.select("*").from("users").where(Filters.between("age", 18, 65)).build().query();
-            assertTrue(sql.contains("BETWEEN"));
         }
 
         @Test
@@ -1945,20 +1981,11 @@ public class SqlBuilderTest extends TestBase {
         @Test
         void testInsertIntoFactory() {
             SqlBuilder builder = PSC.insert("id", "name");
-            assertNotNull(builder);
-        }
-
-        @Test
-        void testInsertIntoWithEntityClass() {
-            String sql = PSC.insert("firstName", "lastName").into(Account.class).build().query();
-            assertTrue(sql.contains("INSERT INTO"));
-        }
-
-        // Named SQL tests
-        @Test
-        void testNamedInsert() {
-            String sql = PSC.insert("firstName", "lastName").into(Account.class).build().query();
-            assertNotNull(sql);
+            try {
+                assertNotNull(builder);
+            } finally {
+                builder.releaseResources();
+            }
         }
 
         @Test
@@ -1993,12 +2020,6 @@ public class SqlBuilderTest extends TestBase {
             assertEquals("INSERT INTO custom_table (first_name, last_name) VALUES (?, ?)", sql);
         }
 
-        //    @Test
-        //    void testIntoWithInvalidOperation() {
-        //        SqlBuilder builder = PSC.select("*").from("account");
-        //        assertThrows(RuntimeException.class, () -> builder.into("account"));
-        //    }
-
         @Test
         void testIntoWithoutColumns() {
             assertThrows(RuntimeException.class, () -> PSC.update("account").into("account"));
@@ -2016,6 +2037,18 @@ public class SqlBuilderTest extends TestBase {
             sql = PSC.insert("firstName", "lastName").into(Account.class).build().query();
 
             assertEquals("INSERT INTO test_account (first_name, last_name) VALUES (?, ?)", sql);
+        }
+
+        @Test
+        void testInsertBeanOmitsNullProperties() {
+            final Account account = new Account();
+            account.setFirstName("Ada");
+
+            final String sql = PSC.insert(account).into("account").build().query();
+
+            assertTrue(sql.contains("first_name"), sql);
+            assertFalse(sql.contains("last_name"), sql);
+            assertFalse(sql.contains("email"), sql);
         }
     }
 
@@ -2678,10 +2711,10 @@ public class SqlBuilderTest extends TestBase {
         }
 
         // Aggregate functions tests
-        @Test
-        void testCount() {
-            String sql = PSC.select("COUNT(*)").from("users").build().query();
-            assertTrue(sql.contains("COUNT(*)"));
+        @ParameterizedTest
+        @CsvSource({ "COUNT(*), users", "AVG(price), products", "MAX(price), products", "MIN(price), products", "SUM(amount), orders" })
+        void testSelectAggregateExpressions(final String expression, final String table) {
+            assertEquals("SELECT " + expression + " FROM " + table, PSC.select(expression).from(table).build().query());
         }
 
         @Test
@@ -2727,7 +2760,11 @@ public class SqlBuilderTest extends TestBase {
         @Test
         void testSelectFactory() {
             SqlBuilder builder = PSC.select("*");
-            assertNotNull(builder);
+            try {
+                assertNotNull(builder);
+            } finally {
+                builder.releaseResources();
+            }
         }
 
         // Collection-based select
@@ -2745,30 +2782,6 @@ public class SqlBuilderTest extends TestBase {
             assertThrows(Exception.class, () -> {
                 PSC.select("*").build().query();
             });
-        }
-
-        @Test
-        void testAvg() {
-            String sql = PSC.select("AVG(price)").from("products").build().query();
-            assertTrue(sql.contains("AVG(price)"));
-        }
-
-        @Test
-        void testMax() {
-            String sql = PSC.select("MAX(price)").from("products").build().query();
-            assertTrue(sql.contains("MAX(price)"));
-        }
-
-        @Test
-        void testMin() {
-            String sql = PSC.select("MIN(price)").from("products").build().query();
-            assertTrue(sql.contains("MIN(price)"));
-        }
-
-        @Test
-        void testSum() {
-            String sql = PSC.select("SUM(amount)").from("orders").build().query();
-            assertTrue(sql.contains("SUM(amount)"));
         }
 
         /**
@@ -3139,12 +3152,6 @@ public class SqlBuilderTest extends TestBase {
     class UsingColumns {
         // USING clause tests
         @Test
-        void testJoinUsing() {
-            String sql = PSC.select("*").from("users").join("orders").using("user_id").build().query();
-            assertTrue(sql.contains("USING (user_id)"));
-        }
-
-        @Test
         void testJoinUsingMultipleColumns() {
             String sql = PSC.select("*").from("table1").join("table2").using("(col1, col2)").build().query();
 
@@ -3397,21 +3404,9 @@ public class SqlBuilderTest extends TestBase {
 
         // Multiple where conditions with different operators
         @Test
-        void testWhereGreaterThan() {
-            String sql = PSC.select("*").from("users").where(Filters.gt("age", 18)).build().query();
-            assertTrue(sql.contains(">"));
-        }
-
-        @Test
         void testWhereGreaterThanOrEqual() {
             String sql = PSC.select("*").from("users").where(Filters.ge("age", 21)).build().query();
             assertTrue(sql.contains(">="));
-        }
-
-        @Test
-        void testWhereIsNotNull() {
-            String sql = PSC.select("*").from("users").where(Filters.isNotNull("email")).build().query();
-            assertTrue(sql.contains("IS NOT NULL"));
         }
 
         @Test
@@ -3444,12 +3439,6 @@ public class SqlBuilderTest extends TestBase {
         void testWhereLessThanOrEqual() {
             String sql = PSC.select("*").from("users").where(Filters.le("age", 60)).build().query();
             assertTrue(sql.contains("<="));
-        }
-
-        @Test
-        void testWhereLike() {
-            String sql = PSC.select("*").from("users").where(Filters.like("name", "%John%")).build().query();
-            assertTrue(sql.contains("LIKE"));
         }
 
         @Test
@@ -3525,24 +3514,11 @@ public class SqlBuilderTest extends TestBase {
             assertTrue(sql.contains("GROUP BY department"));
         }
 
-        @Test
-        void testGroupByCollectionWithAscDirection() {
-            String sql = PSC.select("category", "brand", "COUNT(*)")
-                    .from("products")
-                    .groupBy(Arrays.asList("category", "brand"), SortDirection.ASC)
-                    .build()
-                    .query();
-            assertEquals("SELECT category, brand, COUNT(*) FROM products GROUP BY category ASC, brand ASC", sql);
-        }
-
-        @Test
-        void testGroupByCollectionWithDirection() {
-            String sql = PSC.select("category", "brand", "COUNT(*)")
-                    .from("products")
-                    .groupBy(Arrays.asList("category", "brand"), SortDirection.DESC)
-                    .build()
-                    .query();
-            assertEquals("SELECT category, brand, COUNT(*) FROM products GROUP BY category DESC, brand DESC", sql);
+        @ParameterizedTest
+        @EnumSource(SortDirection.class)
+        void testGroupByCollectionWithDirection(final SortDirection direction) {
+            String sql = PSC.select("category", "brand", "COUNT(*)").from("products").groupBy(Arrays.asList("category", "brand"), direction).build().query();
+            assertEquals("SELECT category, brand, COUNT(*) FROM products GROUP BY category " + direction + ", brand " + direction, sql);
         }
 
         @Test
@@ -3605,18 +3581,11 @@ public class SqlBuilderTest extends TestBase {
 
     @Nested
     class Ordering {
-        @Test
-        void testOrderByAsc() {
-            String sql = PSC.select("*").from("users").orderBy("name", SortDirection.ASC).build().query();
-            assertTrue(sql.contains("ORDER BY"));
-            assertTrue(sql.contains("ASC"));
-        }
-
-        @Test
-        void testOrderByDesc() {
-            String sql = PSC.select("*").from("users").orderBy("created_date", SortDirection.DESC).build().query();
-            assertTrue(sql.contains("ORDER BY"));
-            assertTrue(sql.contains("DESC"));
+        @ParameterizedTest
+        @CsvSource({ "name, ASC", "created_date, DESC" })
+        void testOrderByWithDirection(final String column, final SortDirection direction) {
+            String sql = PSC.select("*").from("users").orderBy(column, direction).build().query();
+            assertEquals("SELECT * FROM users ORDER BY " + column + " " + direction, sql);
         }
 
         @Test
@@ -3639,16 +3608,11 @@ public class SqlBuilderTest extends TestBase {
             assertTrue(sql.contains("ORDER BY name"));
         }
 
-        @Test
-        void testOrderByCollectionWithAscDirection() {
-            String sql = PSC.select("*").from("users").orderBy(Arrays.asList("lastName", "firstName"), SortDirection.ASC).build().query();
-            assertEquals("SELECT * FROM users ORDER BY last_name ASC, first_name ASC", sql);
-        }
-
-        @Test
-        void testOrderByCollectionWithDirection() {
-            String sql = PSC.select("*").from("users").orderBy(Arrays.asList("lastName", "firstName"), SortDirection.DESC).build().query();
-            assertEquals("SELECT * FROM users ORDER BY last_name DESC, first_name DESC", sql);
+        @ParameterizedTest
+        @EnumSource(SortDirection.class)
+        void testOrderByCollectionWithDirection(final SortDirection direction) {
+            String sql = PSC.select("*").from("users").orderBy(Arrays.asList("lastName", "firstName"), direction).build().query();
+            assertEquals("SELECT * FROM users ORDER BY last_name " + direction + ", first_name " + direction, sql);
         }
 
         @Test
@@ -3656,6 +3620,22 @@ public class SqlBuilderTest extends TestBase {
             String sql = PSC.select("*").from("users").orderBy("CASE WHEN status = 'VIP' THEN 0 ELSE 1 END, name").build().query();
 
             assertTrue(sql.contains(" ORDER BY case when status = 'VIP' then 0 else 1 end, name"));
+        }
+
+        @Test
+        void testBlankSqlFragmentsAreRejectedWithIndexedNames() {
+            final IllegalArgumentException orderBy = assertThrows(IllegalArgumentException.class, () -> PSC.select("id").from("account").orderBy("id", " "));
+            assertEquals("propOrColumnNames[1] must not be null, empty, or blank", orderBy.getMessage());
+
+            final IllegalArgumentException groupBy = assertThrows(IllegalArgumentException.class,
+                    () -> PSC.select("id").from("account").groupBy(List.of("id", "\t")));
+            assertEquals("propOrColumnNames[1] must not be null, empty, or blank", groupBy.getMessage());
+
+            final Map<String, Object> props = new LinkedHashMap<>();
+            props.put(" ", 1);
+            props.put("firstName", "Ada");
+            final IllegalArgumentException insert = assertThrows(IllegalArgumentException.class, () -> PSC.insert(props));
+            assertEquals("Key in props must not be null, empty, or blank", insert.getMessage());
         }
     }
 
@@ -5263,7 +5243,11 @@ public class SqlBuilderTest extends TestBase {
         @Test
         void testUpdateFactory() {
             SqlBuilder builder = PSC.update("users");
-            assertNotNull(builder);
+            try {
+                assertNotNull(builder);
+            } finally {
+                builder.releaseResources();
+            }
         }
 
         @Test
@@ -5799,6 +5783,7 @@ public class SqlBuilderTest extends TestBase {
     @Nested
     class RawSubqueryBindings {
         @Test
+        @ResourceLock(Resources.TIME_ZONE)
         void testRawSqlInlinesDateFamilyBindingsOfRawSubQueryAndCalendarAtJvmZone() {
             // Covers the RAW_SQL raw-subquery inlining path for date-family bindings and a Calendar rendered at its instant in the
             // JVM zone (as abacus binds it: new Timestamp(calendar.getTimeInMillis())), not in the calendar's own zone.
@@ -6828,12 +6813,6 @@ public class SqlBuilderTest extends TestBase {
 
         // Naming policy tests
         @Test
-        void testSelectWithLowerCaseUnderscore() {
-            String sql = PSC.select(Account.class).from(Account.class).build().query();
-            assertNotNull(sql);
-        }
-
-        @Test
         void testSelectWithUpperCaseUnderscore() {
             String sql = Dsl.PAC.select(Account.class).from(Account.class).build().query();
             assertNotNull(sql);
@@ -7600,140 +7579,6 @@ public class SqlBuilderTest extends TestBase {
 
         public void setBalance(BigDecimal balance) {
             this.balance = balance;
-        }
-    }
-
-    public static class TestEntity {
-        private Long id;
-        private String firstName;
-        private String lastName;
-        private String email;
-        private Integer age;
-        private String status;
-        private Date createdDate;
-        private Date modifiedDate;
-
-        public TestEntity() {
-        }
-
-        public TestEntity(String firstName, String lastName, String email) {
-            this.firstName = firstName;
-            this.lastName = lastName;
-            this.email = email;
-        }
-
-        // Getters and setters
-        public Long getId() {
-            return id;
-        }
-
-        public void setId(Long id) {
-            this.id = id;
-        }
-
-        public String getFirstName() {
-            return firstName;
-        }
-
-        public void setFirstName(String firstName) {
-            this.firstName = firstName;
-        }
-
-        public String getLastName() {
-            return lastName;
-        }
-
-        public void setLastName(String lastName) {
-            this.lastName = lastName;
-        }
-
-        public String getEmail() {
-            return email;
-        }
-
-        public void setEmail(String email) {
-            this.email = email;
-        }
-
-        public Integer getAge() {
-            return age;
-        }
-
-        public void setAge(Integer age) {
-            this.age = age;
-        }
-
-        public String getStatus() {
-            return status;
-        }
-
-        public void setStatus(String status) {
-            this.status = status;
-        }
-
-        public Date getCreatedDate() {
-            return createdDate;
-        }
-
-        public void setCreatedDate(Date createdDate) {
-            this.createdDate = createdDate;
-        }
-
-        public Date getModifiedDate() {
-            return modifiedDate;
-        }
-
-        public void setModifiedDate(Date modifiedDate) {
-            this.modifiedDate = modifiedDate;
-        }
-    }
-
-    public static class TestOrder {
-        private Long orderId;
-        private Long userId;
-        private String orderNumber;
-        private Date orderDate;
-        private Double totalAmount;
-
-        // Getters and setters
-        public Long getOrderId() {
-            return orderId;
-        }
-
-        public void setOrderId(Long orderId) {
-            this.orderId = orderId;
-        }
-
-        public Long getUserId() {
-            return userId;
-        }
-
-        public void setUserId(Long userId) {
-            this.userId = userId;
-        }
-
-        public String getOrderNumber() {
-            return orderNumber;
-        }
-
-        public void setOrderNumber(String orderNumber) {
-            this.orderNumber = orderNumber;
-        }
-
-        public Date getOrderDate() {
-            return orderDate;
-        }
-
-        public void setOrderDate(Date orderDate) {
-            this.orderDate = orderDate;
-        }
-
-        public Double getTotalAmount() {
-            return totalAmount;
-        }
-
-        public void setTotalAmount(Double totalAmount) {
-            this.totalAmount = totalAmount;
         }
     }
 

@@ -1,13 +1,16 @@
 package com.landawn.abacus.query.condition;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.AbstractCollection;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
@@ -18,6 +21,7 @@ import org.junit.jupiter.api.Test;
 
 import com.landawn.abacus.TestBase;
 import com.landawn.abacus.query.Filters;
+import com.landawn.abacus.util.ImmutableList;
 import com.landawn.abacus.util.NamingPolicy;
 
 public class AbstractInSubQueryTest extends TestBase {
@@ -26,7 +30,7 @@ public class AbstractInSubQueryTest extends TestBase {
     void testDefaultConstructor_EmptyState() {
         final TestAbstractInSubQuery condition = new TestAbstractInSubQuery();
 
-        assertEquals(null, condition.propName());
+        assertNull(condition.propName());
         assertTrue(condition.propNames().isEmpty());
         assertTrue(condition.parameters().isEmpty());
     }
@@ -80,11 +84,11 @@ public class AbstractInSubQueryTest extends TestBase {
         // A projection containing null is not a wildcard; arity is still checked without NPE.
         final SubQuery withNullProp = new SubQuery("SELECT 1") {
             @Override
-            public com.landawn.abacus.util.ImmutableList<String> selectPropNames() {
-                final java.util.List<String> props = new java.util.ArrayList<>();
+            public ImmutableList<String> selectPropNames() {
+                final List<String> props = new ArrayList<>();
                 props.add(null);
                 props.add("id");
-                return com.landawn.abacus.util.ImmutableList.wrap(props);
+                return ImmutableList.wrap(props);
             }
         };
 
@@ -167,7 +171,7 @@ public class AbstractInSubQueryTest extends TestBase {
         final byte[] first = (byte[]) condition.parameters().get(0);
         first[0] = 9;
 
-        assertTrue(Arrays.equals(new byte[] { 1 }, (byte[]) condition.parameters().get(0)));
+        assertArrayEquals(new byte[] { 1 }, (byte[]) condition.parameters().get(0));
         assertEquals("id IN (SELECT id FROM users WHERE payload = '[1]')", condition.toString());
     }
 
@@ -176,7 +180,7 @@ public class AbstractInSubQueryTest extends TestBase {
         final SubQuery structured = Filters.subQuery("users", List.of("id"), Filters.and(Filters.eq("status", "ACTIVE"), Filters.gt("age", 18)));
         final InSubQuery inStructured = new InSubQuery("userId", structured);
 
-        final List<Object> out = new java.util.ArrayList<>();
+        final List<Object> out = new ArrayList<>();
         inStructured.appendParametersTo(out);
         assertEquals(List.of("ACTIVE", 18), out);
 
@@ -185,16 +189,16 @@ public class AbstractInSubQueryTest extends TestBase {
 
         // Raw subquery with mutable array binding hands out fresh defensive copies through appendParametersTo.
         final InSubQuery inRawArray = new InSubQuery("id", new SubQuery("SELECT id FROM t WHERE bin = ?", List.of(new byte[] { 1, 2 })));
-        final List<Object> firstOut = new java.util.ArrayList<>();
+        final List<Object> firstOut = new ArrayList<>();
         inRawArray.appendParametersTo(firstOut);
         ((byte[]) firstOut.get(0))[0] = 9;
 
-        final List<Object> secondOut = new java.util.ArrayList<>();
+        final List<Object> secondOut = new ArrayList<>();
         inRawArray.appendParametersTo(secondOut);
-        assertTrue(Arrays.equals(new byte[] { 1, 2 }, (byte[]) secondOut.get(0)));
+        assertArrayEquals(new byte[] { 1, 2 }, (byte[]) secondOut.get(0));
 
         // Uninitialized default-constructed instance appends nothing.
-        final List<Object> emptyOut = new java.util.ArrayList<>();
+        final List<Object> emptyOut = new ArrayList<>();
         new TestAbstractInSubQuery().appendParametersTo(emptyOut);
         assertTrue(emptyOut.isEmpty());
     }

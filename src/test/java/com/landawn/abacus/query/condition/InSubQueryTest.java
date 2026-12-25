@@ -10,8 +10,12 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import com.landawn.abacus.TestBase;
 import com.landawn.abacus.query.Filters;
@@ -35,24 +39,6 @@ public class InSubQueryTest extends TestBase {
 
     @Test
     void testConstructor_SingleProperty() {
-        SubQuery subQuery = Filters.subQuery("SELECT customer_id FROM customers WHERE status = 'premium'");
-        InSubQuery condition = new InSubQuery("customer_id", subQuery);
-
-        assertEquals("customer_id", condition.propNames().iterator().next());
-        assertEquals(1, condition.propNames().size());
-        assertNotNull(condition.subQuery());
-        assertEquals(Operator.IN, condition.operator());
-    }
-
-    @Test
-    void testConstructorWithNullSubQuery() {
-        assertThrows(IllegalArgumentException.class, () -> {
-            new InSubQuery("field", null);
-        });
-    }
-
-    @Test
-    void testConstructorWithSinglePropName() {
         SubQuery subQuery = Filters.subQuery("SELECT id FROM employees WHERE role = 'manager'");
         InSubQuery condition = new InSubQuery("manager_id", subQuery);
 
@@ -70,14 +56,21 @@ public class InSubQueryTest extends TestBase {
     }
 
     @Test
-    void testConstructor_MultipleProperties() {
-        List<String> columns = Arrays.asList("department_id", "location_id");
-        SubQuery subQuery = Filters.subQuery("SELECT dept_id, location_id FROM dept_locations WHERE active = 'Y'");
-        InSubQuery condition = new InSubQuery(columns, subQuery);
+    void testConstructor_NullPropNames() {
+        SubQuery subQuery = Filters.subQuery("SELECT id FROM users");
+        assertThrows(IllegalArgumentException.class, () -> new InSubQuery((Collection<String>) null, subQuery));
+    }
 
-        assertNotNull(condition.propNames());
-        assertEquals(2, condition.propNames().size());
-        assertNotNull(condition.subQuery());
+    @Test
+    void testConstructor_MultipleProperties() {
+        List<String> propNames = Arrays.asList("department_id", "location_id");
+        SubQuery subQuery = Filters.subQuery("SELECT dept_id, loc_id FROM valid_assignments");
+        InSubQuery condition = new InSubQuery(propNames, subQuery);
+
+        assertNotNull(condition);
+        assertEquals(propNames, condition.propNames());
+        assertEquals(Operator.IN, condition.operator());
+        assertEquals(subQuery, condition.subQuery());
     }
 
     @Test
@@ -90,49 +83,15 @@ public class InSubQueryTest extends TestBase {
     }
 
     @Test
-    void testConstructor_NullPropNames() {
-        SubQuery subQuery = Filters.subQuery("SELECT id FROM users");
-        assertThrows(IllegalArgumentException.class, () -> new InSubQuery((Collection<String>) null, subQuery));
-    }
-
-    @Test
-    void testConstructorWithEmptyPropNames() {
-        SubQuery subQuery = Filters.subQuery("SELECT id FROM table");
-
-        assertThrows(IllegalArgumentException.class, () -> {
-            new InSubQuery(new ArrayList<>(), subQuery);
-        });
-    }
-
-    @Test
-    void testConstructorWithMultiplePropNames() {
-        List<String> propNames = Arrays.asList("department_id", "location_id");
-        SubQuery subQuery = Filters.subQuery("SELECT dept_id, loc_id FROM valid_assignments");
+    void testMultiplePropNamesAreDefensivelyCopiedAndUnmodifiable() {
+        List<String> propNames = new ArrayList<>(Arrays.asList("city", "state"));
+        SubQuery subQuery = Filters.subQuery("SELECT city, state FROM locations");
         InSubQuery condition = new InSubQuery(propNames, subQuery);
 
-        assertNotNull(condition);
-        assertEquals(propNames, condition.propNames());
-        assertEquals(Operator.IN, condition.operator());
-        assertEquals(subQuery, condition.subQuery());
-    }
+        propNames.add("country");
 
-    @Test
-    void testConstructorWithMultiplePropNamesRejectsInvalidElements() {
-        SubQuery subQuery = Filters.subQuery("SELECT dept_id, loc_id FROM valid_assignments");
-
-        assertThrows(IllegalArgumentException.class, () -> new InSubQuery("   ", subQuery));
-        assertThrows(IllegalArgumentException.class, () -> new InSubQuery(Arrays.asList("department_id", null), subQuery));
-        assertThrows(IllegalArgumentException.class, () -> new InSubQuery(Arrays.asList("department_id", ""), subQuery));
-        assertThrows(IllegalArgumentException.class, () -> new InSubQuery(Arrays.asList("department_id", "   "), subQuery));
-    }
-
-    @Test
-    void testConstructorWithNullPropNames() {
-        SubQuery subQuery = Filters.subQuery("SELECT id FROM table");
-
-        assertThrows(IllegalArgumentException.class, () -> {
-            new InSubQuery((Collection<String>) null, subQuery);
-        });
+        assertEquals(Arrays.asList("city", "state"), condition.propNames().stream().toList());
+        assertThrows(UnsupportedOperationException.class, () -> condition.propNames().add("zip"));
     }
 
     @Test
@@ -145,37 +104,8 @@ public class InSubQueryTest extends TestBase {
     }
 
     @Test
-    void testGetPropNames_MultipleProperties() {
-        List<String> columns = Arrays.asList("dept_id", "loc_id");
-        SubQuery subQuery = Filters.subQuery("SELECT department_id, location_id FROM assignments");
-        InSubQuery condition = new InSubQuery(columns, subQuery);
-
-        Collection<String> propNames = condition.propNames();
-        assertNotNull(propNames);
-        assertEquals(2, propNames.size());
-    }
-
-    @Test
-    void testGetPropNames_MultipleProperties_Unmodifiable() {
-        List<String> columns = Arrays.asList("dept_id", "loc_id");
-        SubQuery subQuery = Filters.subQuery("SELECT department_id, location_id FROM assignments");
-        InSubQuery condition = new InSubQuery(columns, subQuery);
-
-        assertThrows(UnsupportedOperationException.class, () -> condition.propNames().add("region_id"));
-    }
-
-    @Test
     void testGetPropNames_SingleProperty() {
         SubQuery subQuery = Filters.subQuery("SELECT id FROM users WHERE active = true");
-        InSubQuery condition = new InSubQuery("user_id", subQuery);
-
-        assertEquals(1, condition.propNames().size());
-        assertEquals("user_id", condition.propNames().iterator().next());
-    }
-
-    @Test
-    void testGetPropNamesForSingleProperty() {
-        SubQuery subQuery = Filters.subQuery("SELECT id FROM table");
         InSubQuery condition = new InSubQuery("user_id", subQuery);
 
         assertEquals(1, condition.propNames().size());
@@ -199,6 +129,7 @@ public class InSubQueryTest extends TestBase {
 
         List<Object> params = condition.parameters();
         assertNotNull(params);
+        assertTrue(params.isEmpty());
     }
 
     @Test
@@ -207,8 +138,7 @@ public class InSubQueryTest extends TestBase {
         SubQuery subQuery = Filters.subQuery("users", Arrays.asList("id"), statusCondition);
         InSubQuery condition = new InSubQuery("user_id", subQuery);
 
-        List<Object> params = condition.parameters();
-        assertNotNull(params);
+        assertEquals(List.of("active"), condition.parameters());
     }
 
     @Test
@@ -216,62 +146,7 @@ public class InSubQueryTest extends TestBase {
         SubQuery subQuery = Filters.subQuery("SELECT id FROM products WHERE price BETWEEN ? AND ?", Arrays.asList(10, 20));
         InSubQuery condition = new InSubQuery("product_id", subQuery);
 
-        List<Object> params = condition.parameters();
-
-        assertEquals(Arrays.asList(10, 20), params);
-    }
-
-    @Test
-    void testMultiplePropNamesAreDefensivelyCopiedAndUnmodifiable() {
-        List<String> propNames = new ArrayList<>(Arrays.asList("city", "state"));
-        SubQuery subQuery = Filters.subQuery("SELECT city, state FROM locations");
-        InSubQuery condition = new InSubQuery(propNames, subQuery);
-
-        propNames.add("country");
-
-        assertEquals(Arrays.asList("city", "state"), condition.propNames().stream().toList());
-        assertThrows(UnsupportedOperationException.class, () -> condition.propNames().add("zip"));
-    }
-
-    @Test
-    void testUseCaseScenario_ActiveCategories() {
-        // Find all products in active categories
-        SubQuery activeCategories = Filters.subQuery("SELECT category_id FROM categories WHERE active = true");
-        InSubQuery condition = new InSubQuery("category_id", activeCategories);
-
-        String sql = condition.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(sql.contains("category_id"));
-        assertTrue(sql.contains("IN"));
-    }
-
-    @Test
-    void testUseCaseScenario_ComplexSubQuery() {
-        // Using structured subquery
-        Condition activeCondition = new Equal("active", true);
-        SubQuery subQuery = Filters.subQuery("categories", Arrays.asList("id"), activeCondition);
-        InSubQuery condition = new InSubQuery("category_id", subQuery);
-
-        assertNotNull(condition.parameters());
-    }
-
-    @Test
-    void testUseCaseScenario_MultiColumnAssignments() {
-        // Find employees in specific department/location combinations
-        List<String> columns = Arrays.asList("department_id", "location_id");
-        SubQuery validAssignments = Filters.subQuery("SELECT dept_id, location_id FROM allowed_assignments");
-        InSubQuery multiColumn = new InSubQuery(columns, validAssignments);
-
-        assertEquals(2, multiColumn.propNames().size());
-    }
-
-    @Test
-    void testUseCaseScenario_PremiumCustomers() {
-        // Find orders from premium customers
-        SubQuery premiumCustomers = Filters.subQuery("SELECT customer_id FROM customers WHERE status = 'premium'");
-        InSubQuery condition = new InSubQuery("customer_id", premiumCustomers);
-
-        assertNotNull(condition.subQuery());
-        assertTrue(condition.toSql(NamingPolicy.NO_CHANGE).contains("customer_id"));
+        assertEquals(Arrays.asList(10, 20), condition.parameters());
     }
 
     @Test
@@ -291,82 +166,23 @@ public class InSubQueryTest extends TestBase {
     }
 
     @Test
-    void testHashCode_Different() {
-        SubQuery subQuery1 = Filters.subQuery("SELECT id FROM users");
-        SubQuery subQuery2 = Filters.subQuery("SELECT id FROM orders");
-        InSubQuery c1 = new InSubQuery("user_id", subQuery1);
-        InSubQuery c2 = new InSubQuery("user_id", subQuery2);
-
-        assertNotEquals(c1.hashCode(), c2.hashCode());
-    }
-
-    @Test
-    void testHashCode_SingleProperty() {
-        SubQuery subQuery = Filters.subQuery("SELECT id FROM users");
-        InSubQuery c1 = new InSubQuery("user_id", subQuery);
-        InSubQuery c2 = new InSubQuery("user_id", subQuery);
-
-        assertEquals(c1.hashCode(), c2.hashCode());
-    }
-
-    @Test
     void testEquals() {
         SubQuery subQuery1 = Filters.subQuery("SELECT id FROM table");
         SubQuery subQuery2 = Filters.subQuery("SELECT id FROM table");
+        SubQuery subQuery3 = Filters.subQuery("SELECT id FROM other");
 
         InSubQuery condition1 = new InSubQuery("field", subQuery1);
         InSubQuery condition2 = new InSubQuery("field", subQuery2);
         InSubQuery condition3 = new InSubQuery("other", subQuery1);
+        InSubQuery condition4 = new InSubQuery("field", subQuery3);
 
         assertEquals(condition1, condition1);
         assertEquals(condition1, condition2);
         assertNotEquals(condition1, condition3);
+        assertNotEquals(condition1, condition4);
         assertNotEquals(condition1, null);
+        assertNotEquals(null, condition1);
         assertNotEquals(condition1, "string");
-    }
-
-    @Test
-    void testEquals_DifferentPropName() {
-        SubQuery subQuery = Filters.subQuery("SELECT id FROM users");
-        InSubQuery c1 = new InSubQuery("user_id", subQuery);
-        InSubQuery c2 = new InSubQuery("customer_id", subQuery);
-
-        assertNotEquals(c1, c2);
-    }
-
-    @Test
-    void testEquals_DifferentSubQuery() {
-        SubQuery subQuery1 = Filters.subQuery("SELECT id FROM users");
-        SubQuery subQuery2 = Filters.subQuery("SELECT id FROM orders");
-        InSubQuery c1 = new InSubQuery("user_id", subQuery1);
-        InSubQuery c2 = new InSubQuery("user_id", subQuery2);
-
-        assertNotEquals(c1, c2);
-    }
-
-    @Test
-    void testEquals_EqualObjects() {
-        SubQuery subQuery = Filters.subQuery("SELECT id FROM users");
-        InSubQuery c1 = new InSubQuery("user_id", subQuery);
-        InSubQuery c2 = new InSubQuery("user_id", subQuery);
-
-        assertEquals(c1, c2);
-    }
-
-    @Test
-    void testEquals_Null() {
-        SubQuery subQuery = Filters.subQuery("SELECT id FROM users");
-        InSubQuery condition = new InSubQuery("user_id", subQuery);
-
-        assertNotEquals(null, condition);
-    }
-
-    @Test
-    void testEquals_SameObject() {
-        SubQuery subQuery = Filters.subQuery("SELECT id FROM users");
-        InSubQuery condition = new InSubQuery("user_id", subQuery);
-
-        assertEquals(condition, condition);
     }
 
     @Test
@@ -374,43 +190,7 @@ public class InSubQueryTest extends TestBase {
         SubQuery subQuery = Filters.subQuery("SELECT id FROM users WHERE active = true");
         InSubQuery condition = new InSubQuery("user_id", subQuery);
 
-        String result = condition.toString();
-
-        assertTrue(result.contains("user_id"));
-        assertTrue(result.contains("IN"));
-        assertTrue(result.contains("SELECT id FROM users"));
-    }
-
-    @Test
-    void testToString_MultipleProperties_NoChange() {
-        List<String> columns = Arrays.asList("dept_id", "loc_id");
-        SubQuery subQuery = Filters.subQuery("SELECT department_id, location_id FROM assignments");
-        InSubQuery condition = new InSubQuery(columns, subQuery);
-
-        String result = condition.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(result.contains("dept_id"));
-        assertTrue(result.contains("loc_id"));
-        assertTrue(result.contains("IN"));
-    }
-
-    @Test
-    void testToString_SingleProperty_NoChange() {
-        SubQuery subQuery = Filters.subQuery("SELECT id FROM users WHERE active = true");
-        InSubQuery condition = new InSubQuery("user_id", subQuery);
-
-        String result = condition.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(result.contains("user_id"));
-        assertTrue(result.contains("IN"));
-        assertTrue(result.contains("SELECT"));
-    }
-
-    @Test
-    void testToString_SnakeCase() {
-        SubQuery subQuery = Filters.subQuery("SELECT id FROM users");
-        InSubQuery condition = new InSubQuery("userId", subQuery);
-
-        String result = condition.toSql(NamingPolicy.SNAKE_CASE);
-        assertTrue(result.contains("user_id"));
+        assertEquals("user_id IN (SELECT id FROM users WHERE active = true)", condition.toString());
     }
 
     @Test
@@ -419,22 +199,13 @@ public class InSubQueryTest extends TestBase {
         SubQuery subQuery = Filters.subQuery("SELECT city, state FROM allowed_locations");
         InSubQuery condition = new InSubQuery(propNames, subQuery);
 
-        String result = condition.toString();
-
-        assertTrue(result.contains("(city, state)"));
-        assertTrue(result.contains("IN"));
-        assertTrue(result.contains("SELECT city, state"));
+        assertEquals("(city, state) IN (SELECT city, state FROM allowed_locations)", condition.toString());
     }
 
-    @Test
-    void testToStringWithNamingPolicy() {
-        SubQuery subQuery = Filters.subQuery("SELECT id FROM table");
-        InSubQuery condition = new InSubQuery("userId", subQuery);
-
-        String result = condition.toSql(NamingPolicy.SCREAMING_SNAKE_CASE);
-
-        assertTrue(result.contains("USER_ID"));
-        assertTrue(result.contains("IN"));
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("toSqlCases")
+    void testToSql(final String description, final InSubQuery condition, final NamingPolicy namingPolicy, final String expectedSql) {
+        assertEquals(expectedSql, condition.toSql(namingPolicy));
     }
 
     // An expression property name was converted as one identifier ("lower(first_name)"); only its identifiers are
@@ -466,7 +237,7 @@ public class InSubQueryTest extends TestBase {
         InSubQuery cond2 = new InSubQuery("userId", subQuery2);
         And result = cond1.and(cond2);
         assertNotNull(result);
-        assertEquals(Integer.valueOf(2), result.conditions().size());
+        assertEquals(2, result.conditions().size());
     }
 
     @Test
@@ -477,6 +248,19 @@ public class InSubQueryTest extends TestBase {
         InSubQuery cond2 = new InSubQuery("userId", subQuery2);
         Or result = cond1.or(cond2);
         assertNotNull(result);
-        assertEquals(Integer.valueOf(2), result.conditions().size());
+        assertEquals(2, result.conditions().size());
+    }
+
+    private static Stream<Arguments> toSqlCases() {
+        return Stream.of(
+                Arguments.of("Single property NO_CHANGE", new InSubQuery("user_id", Filters.subQuery("SELECT id FROM users WHERE active = true")),
+                        NamingPolicy.NO_CHANGE, "user_id IN (SELECT id FROM users WHERE active = true)"),
+                Arguments.of("Multiple properties NO_CHANGE",
+                        new InSubQuery(Arrays.asList("dept_id", "loc_id"), Filters.subQuery("SELECT department_id, location_id FROM assignments")),
+                        NamingPolicy.NO_CHANGE, "(dept_id, loc_id) IN (SELECT department_id, location_id FROM assignments)"),
+                Arguments.of("CamelCase SNAKE_CASE", new InSubQuery("userId", Filters.subQuery("SELECT id FROM users")), NamingPolicy.SNAKE_CASE,
+                        "user_id IN (SELECT id FROM users)"),
+                Arguments.of("CamelCase SCREAMING_SNAKE_CASE", new InSubQuery("userId", Filters.subQuery("SELECT id FROM table")),
+                        NamingPolicy.SCREAMING_SNAKE_CASE, "USER_ID IN (SELECT id FROM table)"));
     }
 }

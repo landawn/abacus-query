@@ -8,6 +8,7 @@ import static com.landawn.abacus.query.QueryTestSupport.selection;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -47,7 +48,7 @@ import com.landawn.abacus.query.condition.SqlExpression;
 import com.landawn.abacus.query.condition.SubQuery;
 import com.landawn.abacus.util.N;
 
-public class DslTest extends TestBase {
+class DslTest extends TestBase {
 
     @Nested
     class DialectFactories {
@@ -68,6 +69,19 @@ public class DslTest extends TestBase {
             assertEquals(pg1, pg2);
             assertEquals(pg1.hashCode(), pg2.hashCode());
             assertTrue(pg1.toString().contains("PostgreSQL"), pg1.toString());
+        }
+
+        @Test
+        void testDialectValueEqualityIncludesBindingPolicy() {
+            final SqlDialect mysql = PSC.sqlDialect().toBuilder().productInfo(SqlDialect.ProductInfo.of("MySQL")).build();
+            final Dsl first = Dsl.forDialect(mysql);
+            final Dsl copy = Dsl.forDialect(mysql.toBuilder().build());
+            assertNotSame(first, copy);
+            assertTrue(first.equals(first));
+            assertEquals(first, copy);
+            assertEquals(first.hashCode(), copy.hashCode());
+            assertNotEquals(first, Dsl.forDialect(mysql.toBuilder().sqlPolicy(SqlDialect.SqlPolicy.NAMED_SQL).build()));
+            assertNotEquals(first, mysql);
         }
     }
 
@@ -1946,16 +1960,6 @@ public class DslTest extends TestBase {
     class PSCTest {
 
         @Test
-        void testCreateInstance() {
-            SqlBuilder instance1 = PSC.select("*");
-            SqlBuilder instance2 = PSC.select("*");
-
-            assertNotNull(instance1);
-            assertNotNull(instance2);
-            assertNotSame(instance1, instance2);
-        }
-
-        @Test
         void testNamingPolicy() {
             // Test that PSC uses snake_case naming
             SqlBuilder builder = PSC.select("firstName", "lastName", "emailAddress");
@@ -1964,17 +1968,6 @@ public class DslTest extends TestBase {
             assertTrue(sql.contains("first_name AS \"firstName\""));
             assertTrue(sql.contains("last_name AS \"lastName\""));
             assertTrue(sql.contains("email_address AS \"emailAddress\""));
-        }
-
-        @Test
-        void testInsert_SingleColumn() {
-            SqlBuilder builder = PSC.insert("firstName");
-            assertNotNull(builder);
-
-            // Test SQL generation
-            String sql = builder.into("account").build().query();
-            assertTrue(sql.contains("INSERT INTO account"));
-            assertTrue(sql.contains("first_name"));
         }
 
         @Test
@@ -2183,16 +2176,6 @@ public class DslTest extends TestBase {
 
             String sql = builder.where(Filters.eq("id", 1)).build().query();
             assertTrue(sql.contains("DELETE FROM account"));
-        }
-
-        @Test
-        void testSelect_SingleColumn() {
-            SqlBuilder builder = PSC.select("COUNT(*)");
-            assertNotNull(builder);
-
-            String sql = builder.from("account").build().query();
-            assertTrue(sql.contains("SELECT COUNT(*)"));
-            assertTrue(sql.contains("FROM account"));
         }
 
         @Test
@@ -7664,15 +7647,6 @@ public class DslTest extends TestBase {
 
     @Nested
     class LCSBTest {
-
-        @Test
-        void testCreateInstance() {
-            // Each factory call returns a new SqlBuilder instance
-            SqlBuilder instance1 = Dsl.LCSB.select("*");
-            SqlBuilder instance2 = Dsl.LCSB.select("*");
-            assertNotNull(instance1);
-            assertNotSame(instance1, instance2);
-        }
 
         @Test
         void testInsertSingleColumn() {

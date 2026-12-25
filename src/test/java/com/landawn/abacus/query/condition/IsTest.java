@@ -9,6 +9,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import com.landawn.abacus.TestBase;
 import com.landawn.abacus.query.Filters;
@@ -39,6 +42,13 @@ public class IsTest extends TestBase {
         assertEquals(unknown, expressionCondition.propValue());
     }
 
+    @ParameterizedTest(name = "[{index}] invalid property name {0}")
+    @NullSource
+    @ValueSource(strings = { "", "   " })
+    void testConstructorRejectsInvalidPropertyNames(final String property) {
+        assertThrows(IllegalArgumentException.class, () -> new Is(property, true));
+    }
+
     @Test
     void testConstructorRejectsArbitraryLiteralsAndPredicates() {
         assertThrows(IllegalArgumentException.class, () -> new Is("status", "UNKNOWN"));
@@ -55,23 +65,15 @@ public class IsTest extends TestBase {
     }
 
     @Test
-    void testConstructorRejectsInvalidPropertyNames() {
-        assertThrows(IllegalArgumentException.class, () -> new Is(null, true));
-        assertThrows(IllegalArgumentException.class, () -> new Is("", true));
-        assertThrows(IllegalArgumentException.class, () -> new Is("   ", true));
+    void testToSqlWithNullRendersKeywordWithoutParameter() {
+        final Is condition = new Is("deletedAt", null);
+
+        assertEquals("deletedAt IS NULL", condition.toString());
+        assertTrue(condition.parameters().isEmpty());
     }
 
     @Test
-    void testBooleanOperandEqualsIsTrueIsFalseFactories() {
-        assertEquals(Filters.isTrue("enabled"), new Is("enabled", true));
-        assertEquals(Filters.isTrue("enabled").hashCode(), new Is("enabled", true).hashCode());
-        assertEquals(Filters.isFalse("enabled"), Filters.is("enabled", false));
-        assertEquals(Filters.isFalse("enabled").hashCode(), Filters.is("enabled", false).hashCode());
-        assertEquals(List.of(), Filters.is("enabled", true).parameters());
-    }
-
-    @Test
-    void testBooleanRendersLiteralAndIsReportedAsParameter() {
+    void testToSqlWithBooleanRendersLiteralWithoutParameter() {
         // `x IS ?` is not valid SQL, so a Boolean is rendered as the TRUE/FALSE keyword and never bound.
         final Is condition = new Is("enabled", true);
 
@@ -85,7 +87,7 @@ public class IsTest extends TestBase {
     }
 
     @Test
-    void testExplicitExpressionRendersVerbatimWithoutParameter() {
+    void testToSqlWithExplicitExpressionRendersVerbatimWithoutParameter() {
         final Is condition = new Is("status", Filters.expr("UNKNOWN"));
 
         assertEquals("status IS UNKNOWN", condition.toString());
@@ -93,16 +95,17 @@ public class IsTest extends TestBase {
     }
 
     @Test
-    void testNamingPolicy() {
+    void testToSqlWithNamingPolicy() {
         assertEquals("first_name IS NULL", new Is("firstName", null).toSql(NamingPolicy.SNAKE_CASE));
     }
 
     @Test
-    void testNullRendersKeywordAndHasNoParameter() {
-        final Is condition = new Is("deletedAt", null);
-
-        assertEquals("deletedAt IS NULL", condition.toString());
-        assertTrue(condition.parameters().isEmpty());
+    void testEqualsBooleanOperandMatchesIsTrueIsFalseFactories() {
+        assertEquals(Filters.isTrue("enabled"), new Is("enabled", true));
+        assertEquals(Filters.isTrue("enabled").hashCode(), new Is("enabled", true).hashCode());
+        assertEquals(Filters.isFalse("enabled"), Filters.is("enabled", false));
+        assertEquals(Filters.isFalse("enabled").hashCode(), Filters.is("enabled", false).hashCode());
+        assertEquals(List.of(), Filters.is("enabled", true).parameters());
     }
 
     @Test

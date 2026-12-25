@@ -11,22 +11,28 @@ import java.util.Map;
 
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import com.landawn.abacus.TestBase;
 import com.landawn.abacus.query.condition.Criteria;
 import com.landawn.abacus.query.condition.GroupBy;
 import com.landawn.abacus.query.condition.OrderBy;
 
-class SortItemValidationTest {
+class SortItemValidationTest extends TestBase {
     @Nested
     class FactoryArguments {
+        @ParameterizedTest(name = "empty top-level item: {0}")
+        @ValueSource(strings = { ",id", "id, /* no second key */", "id,,name" })
+        void testGroupingAndOrderingFactoriesRejectEmptyTopLevelItems(final String name) {
+            assertThrows(IllegalArgumentException.class, () -> Filters.groupByAsc(name));
+            assertThrows(IllegalArgumentException.class, () -> Filters.orderBy(Map.of(name, SortDirection.DESC)));
+            assertThrows(IllegalArgumentException.class, () -> Criteria.builder().groupBy(List.of("tenantId", name), SortDirection.ASC));
+            assertThrows(IllegalArgumentException.class, () -> Criteria.builder().orderBy("tenantId", SortDirection.ASC, name, SortDirection.DESC));
+        }
+
         @Test
-        void testGroupingAndOrderingFactoriesRejectEmptyTopLevelItems() {
-            for (final String name : List.of(",id", "id, /* no second key */", "id,,name")) {
-                assertThrows(IllegalArgumentException.class, () -> Filters.groupByAsc(name));
-                assertThrows(IllegalArgumentException.class, () -> Filters.orderBy(Map.of(name, SortDirection.DESC)));
-                assertThrows(IllegalArgumentException.class, () -> Criteria.builder().groupBy(List.of("tenantId", name), SortDirection.ASC));
-                assertThrows(IllegalArgumentException.class, () -> Criteria.builder().orderBy("tenantId", SortDirection.ASC, name, SortDirection.DESC));
-            }
+        void testGroupingAndOrderingFactoriesAcceptCommasInsideExpressionsAndLiterals() {
             assertEquals("GROUP BY COALESCE(a, b) ASC", Filters.groupByAsc("COALESCE(a, b)").toString());
             assertEquals("ORDER BY 'a,,b' DESC", Filters.orderByDesc("'a,,b'").toString());
         }

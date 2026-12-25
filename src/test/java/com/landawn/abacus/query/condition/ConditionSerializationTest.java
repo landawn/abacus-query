@@ -16,13 +16,15 @@ import org.junit.jupiter.api.Test;
 import com.esotericsoftware.kryo.Kryo;
 import com.esotericsoftware.kryo.io.Input;
 import com.esotericsoftware.kryo.io.Output;
+import com.landawn.abacus.TestBase;
 import com.landawn.abacus.query.AbstractQueryBuilder.SP;
 import com.landawn.abacus.query.Dsl;
 import com.landawn.abacus.query.Filters;
 import com.landawn.abacus.query.ParsedSql;
 import com.landawn.abacus.util.NamingPolicy;
 
-class ConditionSerializationTest {
+/** Kryo serialization round-trips, transient view rebuilds and defensive binding isolation across condition types. */
+class ConditionSerializationTest extends TestBase {
 
     @Test
     void testCriteriaRebuildsTransientViewsAndKeepsClauseOrder() {

@@ -16,7 +16,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 
 import com.landawn.abacus.TestBase;
 
-public class SortDirectionTest extends TestBase {
+class SortDirectionTest extends TestBase {
     @Nested
     class EnumConstants {
         @Test
@@ -43,26 +43,6 @@ public class SortDirectionTest extends TestBase {
         }
 
         @Test
-        void testEnumValues() {
-            // Test that we have exactly 2 values
-            SortDirection[] values = SortDirection.values();
-            assertEquals(2, values.length);
-
-            // Test that ASC and DESC are present
-            boolean hasAsc = false;
-            boolean hasDesc = false;
-            for (SortDirection dir : values) {
-                if (dir == SortDirection.ASC) {
-                    hasAsc = true;
-                } else if (dir == SortDirection.DESC) {
-                    hasDesc = true;
-                }
-            }
-            assertTrue(hasAsc);
-            assertTrue(hasDesc);
-        }
-
-        @Test
         void testEquals() {
             assertEquals(SortDirection.ASC, SortDirection.ASC);
             assertEquals(SortDirection.DESC, SortDirection.DESC);
@@ -77,8 +57,8 @@ public class SortDirectionTest extends TestBase {
 
         @Test
         void testHashCode() {
-            assertNotNull(SortDirection.ASC.hashCode());
-            assertNotNull(SortDirection.DESC.hashCode());
+            assertEquals(SortDirection.ASC.hashCode(), SortDirection.ASC.hashCode());
+            assertEquals(SortDirection.DESC.hashCode(), SortDirection.DESC.hashCode());
         }
 
         @Test
@@ -126,17 +106,6 @@ public class SortDirectionTest extends TestBase {
 
     @Nested
     class DirectionPredicates {
-        @Test
-        void testIsAscending() {
-            // Test ASC
-            SortDirection ascDirection = SortDirection.ASC;
-            assertTrue(ascDirection.isAscending());
-
-            // Test DESC
-            SortDirection descDirection = SortDirection.DESC;
-            assertFalse(descDirection.isAscending());
-        }
-
         @ParameterizedTest(name = "{0}.isAscending() = {1}")
         @CsvSource({ "ASC, true", "DESC, false" })
         void testIsAscendingForEachDirection(final SortDirection direction, final boolean expected) {
@@ -162,20 +131,16 @@ public class SortDirectionTest extends TestBase {
 
     @Nested
     class Of {
-        @Test
-        void testOf() {
-            assertEquals(SortDirection.ASC, SortDirection.of("ASC"));
-            assertEquals(SortDirection.ASC, SortDirection.of("asc"));
-            assertEquals(SortDirection.ASC, SortDirection.of("Asc"));
-            assertEquals(SortDirection.DESC, SortDirection.of("DESC"));
-            assertEquals(SortDirection.DESC, SortDirection.of("desc"));
-            assertEquals(SortDirection.DESC, SortDirection.of("Desc"));
+        @ParameterizedTest(name = "of(\"{0}\") = {1}")
+        @CsvSource({ "ASC, ASC", "asc, ASC", "Asc, ASC", "DESC, DESC", "desc, DESC", "Desc, DESC" })
+        void testOf(final String input, final SortDirection expected) {
+            assertEquals(expected, SortDirection.of(input));
         }
 
         // equalsIgnoreCase folds U+017F (LATIN SMALL LETTER LONG S) onto 'S', so "a" + U+017F + "c" used to resolve to
         // ASC; non-ASCII input is now never recognized, like SqlOperation.of.
         @Test
-        void testOf_NonAsciiCaseFoldEquivalentsAreNotRecognized() {
+        void testOfNonAsciiCaseFoldEquivalentsAreNotRecognized() {
             final char longS = (char) 0x017F;
             final char kelvin = (char) 0x212A;
             final char dotlessI = (char) 0x0131;
@@ -194,7 +159,7 @@ public class SortDirectionTest extends TestBase {
         }
 
         @Test
-        void testOf_Unrecognized() {
+        void testOfUnrecognized() {
             assertNull(SortDirection.of("up"));
             assertNull(SortDirection.of(""));
             assertNull(SortDirection.of("ASC "));

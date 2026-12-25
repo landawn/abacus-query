@@ -1,5 +1,6 @@
 package com.landawn.abacus.query.condition;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -13,19 +14,26 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Date;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import com.landawn.abacus.TestBase;
+import com.landawn.abacus.annotation.Column;
 import com.landawn.abacus.query.Filters;
 import com.landawn.abacus.query.entity.Account;
+import com.landawn.abacus.util.Beans;
 import com.landawn.abacus.util.N;
 import com.landawn.abacus.util.NamingPolicy;
 
@@ -58,37 +66,11 @@ public class InTest extends TestBase {
         }
 
         @Test
-        void testConstructor_Set() {
-            Set<Integer> values = new HashSet<>(Arrays.asList(1, 2, 3, 5, 8));
-            In condition = new In("user_id", values);
-
-            assertEquals("user_id", condition.propName());
-            assertEquals(5, condition.values().size());
-        }
-
-        @Test
         void testConstructor_SingleValue() {
             In condition = new In("category", Arrays.asList("electronics"));
 
             assertEquals("category", condition.propName());
             assertEquals(1, condition.values().size());
-        }
-
-        @Test
-        void testConstructor_ValidList() {
-            List<String> values = Arrays.asList("active", "pending", "approved");
-            In condition = new In("status", values);
-
-            assertEquals("status", condition.propName());
-            assertEquals(3, condition.values().size());
-            assertEquals(Operator.IN, condition.operator());
-        }
-
-        @Test
-        void testConstructorWithEmptyCollection() {
-            assertThrows(IllegalArgumentException.class, () -> {
-                new In("field", new ArrayList<>());
-            });
         }
 
         @Test
@@ -212,7 +194,7 @@ public class InTest extends TestBase {
             final int[] exposed = (int[]) condition.values().get(0);
             assertNotSame(member, exposed);
             assertNotSame(exposed, condition.values().get(0));
-            assertTrue(Arrays.equals(new int[] { 1, 2 }, exposed));
+            assertArrayEquals(new int[] { 1, 2 }, exposed);
             assertNotSame(condition.parameters().get(0), condition.values().get(0));
         }
 
@@ -506,7 +488,7 @@ public class InTest extends TestBase {
             row.setChild(child);
 
             // Beans.getPropValue resolves the whole name first: the field mapped by @Column("child.code").
-            assertEquals(11, (Integer) com.landawn.abacus.util.Beans.getPropValue(row, "child.code"));
+            assertEquals(11, (Integer) Beans.getPropValue(row, "child.code"));
             assertEquals(List.of(1, 11), new In(List.of("id", "child.code"), List.of(row)).parameters());
 
             // A dotted name with no whole-name match still walks the nested path.
@@ -591,13 +573,13 @@ public class InTest extends TestBase {
             assertEquals(Arrays.asList(1, 2, 3), condition.parameters());
             assertEquals("id IN (1, 2, 3)", condition.toString());
 
-            final java.util.Date date = new java.util.Date(1_000L);
+            final Date date = new Date(1_000L);
             final In dated = new In("createdOn", Arrays.asList(date, 2));
             assertNotSame(dated.parameters(), dated.parameters());
             assertNotSame(date, dated.parameters().get(0));
             assertNotSame(dated.parameters().get(0), dated.parameters().get(0));
-            ((java.util.Date) dated.parameters().get(0)).setTime(4_000L);
-            assertEquals(1_000L, ((java.util.Date) dated.parameters().get(0)).getTime());
+            ((Date) dated.parameters().get(0)).setTime(4_000L);
+            assertEquals(1_000L, ((Date) dated.parameters().get(0)).getTime());
         }
 
         @Test
@@ -624,45 +606,20 @@ public class InTest extends TestBase {
             assertTrue(result.contains("phones"));
         }
 
-        @Test
-        void testToString_MultipleValues() {
-            In condition = new In("id", Arrays.asList(1, 2, 3, 4, 5));
-            String result = condition.toSql(NamingPolicy.NO_CHANGE);
-
-            assertTrue(result.contains("id"));
-            assertTrue(result.contains("IN"));
-            assertTrue(result.contains("1"));
-            assertTrue(result.contains("5"));
+        @ParameterizedTest(name = "{0}")
+        @MethodSource("toSqlCases")
+        void testToSql(final String description, final In condition, final NamingPolicy namingPolicy, final String expectedSql) {
+            assertEquals(expectedSql, condition.toSql(namingPolicy));
         }
 
-        @Test
-        void testToString_NoChange() {
-            In condition = new In("status", Arrays.asList("active", "pending"));
-            String result = condition.toSql(NamingPolicy.NO_CHANGE);
-
-            assertTrue(result.contains("status"));
-            assertTrue(result.contains("IN"));
-            assertTrue(result.contains("active"));
-            assertTrue(result.contains("pending"));
-        }
-
-        @Test
-        void testToString_SnakeCase() {
-            In condition = new In("orderStatus", Arrays.asList("active"));
-            String result = condition.toSql(NamingPolicy.SNAKE_CASE);
-
-            assertTrue(result.contains("order_status"));
-            assertTrue(result.contains("IN"));
-        }
-
-        @Test
-        void testToStringWithNamingPolicy() {
-            In condition = new In("productId", Arrays.asList(101, 102, 103));
-            String result = condition.toSql(NamingPolicy.SCREAMING_SNAKE_CASE);
-
-            assertTrue(result.contains("PRODUCT_ID"));
-            assertTrue(result.contains("IN"));
-            assertTrue(result.contains("101"));
+        static Stream<Arguments> toSqlCases() {
+            return Stream.of(
+                    Arguments.of("Multiple integers NO_CHANGE", new In("id", Arrays.asList(1, 2, 3, 4, 5)), NamingPolicy.NO_CHANGE, "id IN (1, 2, 3, 4, 5)"),
+                    Arguments.of("Strings NO_CHANGE", new In("status", Arrays.asList("active", "pending")), NamingPolicy.NO_CHANGE,
+                            "status IN ('active', 'pending')"),
+                    Arguments.of("CamelCase SNAKE_CASE", new In("orderStatus", Arrays.asList("active")), NamingPolicy.SNAKE_CASE, "order_status IN ('active')"),
+                    Arguments.of("CamelCase SCREAMING_SNAKE_CASE", new In("productId", Arrays.asList(101, 102, 103)), NamingPolicy.SCREAMING_SNAKE_CASE,
+                            "PRODUCT_ID IN (101, 102, 103)"));
         }
 
         // An expression property name was converted as one identifier ("lower(first_name)"); only its identifiers are
@@ -679,52 +636,23 @@ public class InTest extends TestBase {
                     Filters.in(List.of("LOWER(firstName)", "lastName"), List.of(row)).toSql(NamingPolicy.SNAKE_CASE));
         }
 
-        @Test
-        void testUseCaseScenario_CategoryFilter() {
-            // Filter by categories
-            Set<String> categories = new HashSet<>(Arrays.asList("electronics", "computers"));
-            In categoryFilter = new In("category", categories);
+        @ParameterizedTest(name = "{0}")
+        @MethodSource("commonFilterCases")
+        void testCommonInFilters(final String description, final String propName, final Collection<?> values, final int expectedSize) {
+            In condition = new In(propName, values);
 
-            assertEquals(2, categoryFilter.parameters().size());
-        }
-
-        @Test
-        void testUseCaseScenario_EnumValues() {
-            // Filter by enum values
-            List<String> priorities = Arrays.asList("HIGH", "CRITICAL");
-            In priorityFilter = new In("priority", priorities);
-
-            String sql = priorityFilter.toSql(NamingPolicy.NO_CHANGE);
-            assertTrue(sql.contains("priority"));
+            assertEquals(expectedSize, condition.parameters().size());
+            String sql = condition.toSql(NamingPolicy.NO_CHANGE);
+            assertTrue(sql.contains(propName));
             assertTrue(sql.contains("IN"));
         }
 
-        @Test
-        void testUseCaseScenario_LargeList() {
-            // Test with larger list
-            List<Integer> largeList = Arrays.asList(1, 2, 3, 4, 5, 6, 7, 8, 9, 10);
-            In condition = new In("id", largeList);
-
-            assertEquals(10, condition.parameters().size());
-        }
-
-        @Test
-        void testUseCaseScenario_StatusFilter() {
-            // Check if status is one of several values
-            List<String> statuses = Arrays.asList("active", "pending", "approved");
-            In statusCheck = new In("status", statuses);
-
-            assertEquals(3, statusCheck.parameters().size());
-            assertTrue(statusCheck.toSql(NamingPolicy.NO_CHANGE).contains("IN"));
-        }
-
-        @Test
-        void testUseCaseScenario_UserIdFilter() {
-            // Check if user_id is in a list
-            List<Integer> userIds = Arrays.asList(1, 2, 3, 5, 8);
-            In userFilter = new In("user_id", userIds);
-
-            assertEquals(5, userFilter.parameters().size());
+        static Stream<Arguments> commonFilterCases() {
+            return Stream.of(Arguments.of("Category Set filter", "category", new HashSet<>(Arrays.asList("electronics", "computers")), 2),
+                    Arguments.of("Enum priority filter", "priority", Arrays.asList("HIGH", "CRITICAL"), 2),
+                    Arguments.of("Ten-element ID filter", "id", Arrays.asList(1, 2, 3, 4, 5, 6, 7, 8, 9, 10), 10),
+                    Arguments.of("Status filter", "status", Arrays.asList("active", "pending", "approved"), 3),
+                    Arguments.of("User ID filter", "user_id", Arrays.asList(1, 2, 3, 5, 8), 5));
         }
     }
 
@@ -743,22 +671,6 @@ public class InTest extends TestBase {
         }
 
         @Test
-        void testHashCode_Different() {
-            In c1 = new In("status", Arrays.asList("active"));
-            In c2 = new In("status", Arrays.asList("inactive"));
-
-            assertNotEquals(c1.hashCode(), c2.hashCode());
-        }
-
-        @Test
-        void testHashCode_Equal() {
-            In c1 = new In("status", Arrays.asList("active", "pending"));
-            In c2 = new In("status", Arrays.asList("active", "pending"));
-
-            assertEquals(c1.hashCode(), c2.hashCode());
-        }
-
-        @Test
         void testEquals() {
             In condition1 = new In("field", Arrays.asList(1, 2, 3));
             In condition2 = new In("field", Arrays.asList(1, 2, 3));
@@ -770,50 +682,8 @@ public class InTest extends TestBase {
             assertNotEquals(condition1, condition3);
             assertNotEquals(condition1, condition4);
             assertNotEquals(condition1, null);
+            assertNotEquals(null, condition1);
             assertNotEquals(condition1, "string");
-        }
-
-        @Test
-        void testEquals_DifferentPropName() {
-            In c1 = new In("status", Arrays.asList("active"));
-            In c2 = new In("state", Arrays.asList("active"));
-
-            assertNotEquals(c1, c2);
-        }
-
-        @Test
-        void testEquals_DifferentType() {
-            In condition = new In("status", Arrays.asList("active"));
-            String other = "not an In";
-            assertNotEquals(condition, other);
-        }
-
-        @Test
-        void testEquals_DifferentValues() {
-            In c1 = new In("status", Arrays.asList("active"));
-            In c2 = new In("status", Arrays.asList("inactive"));
-
-            assertNotEquals(c1, c2);
-        }
-
-        @Test
-        void testEquals_EqualObjects() {
-            In c1 = new In("status", Arrays.asList("active", "pending"));
-            In c2 = new In("status", Arrays.asList("active", "pending"));
-
-            assertEquals(c1, c2);
-        }
-
-        @Test
-        void testEquals_Null() {
-            In condition = new In("status", Arrays.asList("active"));
-            assertNotEquals(null, condition);
-        }
-
-        @Test
-        void testEquals_SameObject() {
-            In condition = new In("status", Arrays.asList("active"));
-            assertEquals(condition, condition);
         }
 
         // Regression (abacus-common 8.0.0 made N.equals shallow): two In conditions built from equal but
@@ -852,7 +722,7 @@ public class InTest extends TestBase {
             In cond2 = new In("type", Arrays.asList("premium", "gold"));
             And result = cond1.and(cond2);
             assertNotNull(result);
-            assertEquals(Integer.valueOf(2), result.conditions().size());
+            assertEquals(2, result.conditions().size());
         }
 
         @Test
@@ -861,7 +731,7 @@ public class InTest extends TestBase {
             In cond2 = new In("status", Arrays.asList("pending"));
             Or result = cond1.or(cond2);
             assertNotNull(result);
-            assertEquals(Integer.valueOf(2), result.conditions().size());
+            assertEquals(2, result.conditions().size());
         }
     }
 
@@ -889,7 +759,7 @@ public class InTest extends TestBase {
 
     public static class ColumnMappedRow {
         private Integer id;
-        @com.landawn.abacus.annotation.Column("child.code")
+        @Column("child.code")
         private Integer childCode;
         private NestedChild child;
 

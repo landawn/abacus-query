@@ -3,12 +3,13 @@ package com.landawn.abacus.query.condition;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeout;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.time.Duration;
 import java.util.AbstractCollection;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -160,7 +161,7 @@ public class UsingTest extends TestBase {
         @ValueSource(strings = { "#c", "a /* c */", "a -- c" })
         void testUsingSnapshotPathRejectsCommentTokensInLiveCollection(final String bad) {
             assertThrows(IllegalArgumentException.class, () -> new Using(List.of("id", bad)), bad);
-            assertThrows(IllegalArgumentException.class, () -> new Using(List.of("id", bad)), bad);
+            assertThrows(IllegalArgumentException.class, () -> new Using("id", bad), bad);
         }
 
         @Test
@@ -219,13 +220,6 @@ public class UsingTest extends TestBase {
             Using using = new Using("customer_id");
             List<Object> params = using.parameters();
             assertNotNull(params);
-        }
-
-        @Test
-        void testDynamicColumnList() {
-            List<String> sharedColumns = Arrays.asList("tenant_id", "organization_id");
-            Using using = new Using(sharedColumns);
-            assertNotNull(using);
         }
 
         @Test
@@ -339,13 +333,6 @@ public class UsingTest extends TestBase {
         @Test
         void testDelimitedNameIsNotConverted() {
             assertEquals("USING ([?]]xY], x_y)", new Using("[?]]xY]", "xY").toSql(NamingPolicy.SNAKE_CASE));
-        }
-
-        @Test
-        void testToString() {
-            Using using = new Using("employee_id");
-            String result = using.toSql(NamingPolicy.NO_CHANGE);
-            assertTrue(result.contains("USING"));
         }
 
         @Test
@@ -563,15 +550,6 @@ public class UsingTest extends TestBase {
         }
 
         @Test
-        void testCreateUsingConditionWithEmptyCollection() {
-            List<String> emptyList = new ArrayList<>();
-
-            assertThrows(IllegalArgumentException.class, () -> {
-                new Using(emptyList);
-            });
-        }
-
-        @Test
         void testCreateUsingConditionWithVarArgs() {
             Using condition = Filters.using("col1", "col2", "col3");
 
@@ -617,6 +595,25 @@ public class UsingTest extends TestBase {
             assertEquals("SELECT * FROM a JOIN b USING (0X1F)", mysql.select("*").from("a").join("b").using("0X1F").build().query());
             assertEquals("SELECT * FROM a JOIN b USING (0X1F)", mysql.select("*").from("a").join("b").on(new Using("0X1F")).build().query());
             assertThrows(IllegalArgumentException.class, () -> mysql.select("*").from("a").join("b").using("0x1F"));
+        }
+
+        @Test
+        void testUsingChecksEachColumnBeforeRendering() {
+            final String nested = "/* outer /* inner */ */";
+            assertThrows(IllegalArgumentException.class, () -> Filters.using(nested));
+            assertThrows(IllegalArgumentException.class, () -> new Using("id", nested));
+            assertThrows(IllegalArgumentException.class, () -> new Using(List.of("id " + nested)));
+            assertThrows(IllegalArgumentException.class, () -> new Using("## note"));
+            assertEquals("USING (##stage)", new Using("##stage").toString());
+            assertThrows(IllegalArgumentException.class, () -> new Using("\"a\\\"", "id -- comment"));
+        }
+
+        @Test
+        void testUsingRejectsColumnsWithAmbiguousCommentBoundaries() {
+            for (final String name : List.of("E'a\\'' -- x '", "q'!a'b!' -- x '", "arr[']'] -- x '", "\"a\\\"\" -- x \"", "'a\\'' -- x '", "$$a'$$ -- x '",
+                    "id ##note", "##\0", "##\u200bnote")) {
+                assertThrows(IllegalArgumentException.class, () -> new Using(name, "id"), name);
+            }
         }
     }
 
@@ -729,6 +726,71 @@ public class UsingTest extends TestBase {
             assertThrows(IllegalArgumentException.class, () -> new Using("id]"));
             assertEquals("USING ([it's], \"a[b\")", new Using("[it's]", "\"a[b\"").toString());
         }
+
+        @Test
+        void testUsingDistinguishesDollarTagsFromIdentifierCharacters() {
+            for (final String name : List.of("$A$foo$A$", "$_x$foo$_x$", "$é$foo$é$", "$1", "##", "#")) {
+                assertThrows(IllegalArgumentException.class, () -> new Using(name), name);
+            }
+            final Using using = new Using("col$1", "$", "$_name", "$name");
+            assertEquals(List.of("col$1", "$", "$_name", "$name"), using.columnNames());
+            assertEquals(using.columnNames(), new Using(using.columnNames()).columnNames());
+            assertEquals("USING (col$1, $, $_name, $name)", using.toString());
+        }
+
+        @Test
+        void testUsingDistinguishesDollarQuoteOpenersFromDollarNames() {
+            assertEquals("USING ($, $tag_name, $tag@name)", new Using("$", "$tag_name", "$tag@name").toString());
+            assertThrows(IllegalArgumentException.class, () -> new Using("$tag$name", "id"));
+            // A hyphen is an operator, never part of an unquoted name.
+            assertThrows(IllegalArgumentException.class, () -> new Using("$tag-name"));
+        }
+
+        @ParameterizedTest(name = "[{index}] name {0}")
+        @ValueSource(strings = { "[cost/*]", "\"--\"", "`#`", "\"a\"\"/*\"" })
+        void testUsingKeepsCommentOpenersInsideDelimitedNames(final String name) {
+            assertEquals("USING (" + name + ")", new Using(name).toString());
+        }
+
+        @Test
+        void testUsingPreservesDelimitedNamesAndTrimsOnlyOuterWhitespace() {
+            final Using using = new Using("\t \r\n\f\u00a0accountId\u2002\t ", "\"path\\\\\"", "[item--code]");
+            assertEquals(List.of("accountId", "\"path\\\\\"", "[item--code]"), using.columnNames());
+            assertEquals("USING (account_id, \"path\\\\\", [item--code])", using.toSql(NamingPolicy.SNAKE_CASE));
+            assertEquals("USING (accountId, \"path\\\\\", [item--code])", using.toSql(null));
+            for (final String text : List.of("a\tb", "a\rb", "a\nb", "a\fb", "[a--b]c")) {
+                assertThrows(IllegalArgumentException.class, () -> new Using(text), text);
+            }
+        }
+
+        @Test
+        void testUsingRejectsAmbiguousEscapesAndExposedComments() {
+            for (final String ambiguous : List.of("\"a\\\"", "'a\\'", "`a\\`", "[a]]--b]", "[a]]/*b*/]", "[a]]#b]", "[a]]//b]", "\0\"a--b\"\0",
+                    "\u0001\"a--b\"\u0001", "\u007F\"a--b\"\u007F", "\0##stage", "\u0001##stage\u007F", "\u000B\"a--b\"", "\u001C\"a--b\"", "\0id\0",
+                    "\u0001\"id\"\u0001", "\u007F[id]\u007F", "id\u000B", "\u001Cid", "\u0085id")) {
+                assertThrows(IllegalArgumentException.class, () -> new Using(ambiguous, "id"), ambiguous);
+            }
+        }
+
+        @Test
+        void testUsingPreservesEscapedBracketsAndRemovesOnlyOuterPadding() {
+            assertEquals("USING (\"a\\\\\", id)", new Using("\"a\\\\\"", "id").toString());
+            assertEquals("USING ([account]]id], id)", new Using("[account]]id]", "id").toString());
+            assertEquals("USING (id)", new Using("\u00A0id\u00A0").toString());
+            final Using paddedQuoted = new Using("\u00A0\"a--b\"\u00A0");
+            assertEquals(List.of("\"a--b\""), paddedQuoted.columnNames());
+            assertEquals("USING (\"a--b\")", paddedQuoted.toString());
+            final Using paddedGlobal = new Using("\u00A0##stage\u00A0");
+            assertEquals(List.of("##stage"), paddedGlobal.columnNames());
+            assertEquals("USING (##stage)", paddedGlobal.toString());
+        }
+
+        @Test
+        void testUsingValidatesLongRunsOfEscapedBracketsInLinearTime() {
+            // Many escaped brackets after an earlier comment opener must validate in linear time.
+            final String manyEscapedBrackets = "[--" + "]]".repeat(32000) + "]";
+            assertTimeout(Duration.ofSeconds(1), () -> assertEquals(List.of(manyEscapedBrackets), new Using(manyEscapedBrackets).columnNames()));
+        }
     }
 
     @Nested
@@ -753,25 +815,6 @@ public class UsingTest extends TestBase {
             assertFalse(using1.equals(using4));
             assertFalse(using1.equals(null));
             assertFalse(using1.equals("not a Using"));
-        }
-
-        @Test
-        void testEquals_EqualObjects() {
-            Using using1 = new Using("id");
-            Using using2 = new Using("id");
-            assertEquals(using1, using2);
-        }
-
-        @Test
-        void testEquals_Null() {
-            Using using = new Using("id");
-            assertNotEquals(null, using);
-        }
-
-        @Test
-        void testEquals_SameObject() {
-            Using using = new Using("id");
-            assertEquals(using, using);
         }
     }
 

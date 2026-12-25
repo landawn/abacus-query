@@ -11,9 +11,11 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.InputStream;
 import java.lang.reflect.Array;
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.time.LocalDateTime;
 import java.util.AbstractCollection;
 import java.util.AbstractMap;
 import java.util.ArrayList;
@@ -22,6 +24,7 @@ import java.util.Calendar;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Date;
+import java.util.GregorianCalendar;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -31,10 +34,15 @@ import java.util.Set;
 import java.util.TimeZone;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import com.landawn.abacus.TestBase;
@@ -59,14 +67,14 @@ public class AbstractConditionTest extends TestBase {
         }
 
         @Test
-        void testConstructor_NullOperatorThrowsIllegalArgumentException() {
+        void testConstructorNullOperatorThrowsIllegalArgumentException() {
             // AbstractCondition(Operator) via ComposableCondition(Operator): a null operator is an
             // IllegalArgumentException (previously threw NullPointerException).
             assertThrows(IllegalArgumentException.class, () -> new TestCondition(null, "value"));
         }
 
         @Test
-        void testNullOperatorHandling() {
+        void testDefaultConstructorLeavesOperatorNull() {
             // Test condition with null operator (through default constructor)
             AbstractCondition condition = new AbstractCondition() {
                 @Override
@@ -87,18 +95,12 @@ public class AbstractConditionTest extends TestBase {
     @Nested
     class ClauseDetection {
         @Test
-        void testIsClause_LeadingCommentContainingClauseToken() {
+        void testIsClauseLeadingCommentContainingClauseToken() {
             // Regression: the second-token scan must locate the token boundary via the comment-aware
             // nextTokenEndIndex. A raw indexOf(firstToken) would bind to the token's earlier occurrence
             // inside the leading comment and misread the second token, so these would return false.
             assertTrue(AbstractCondition.isClause(Filters.expr("/* GROUP */ GROUP BY x")));
             assertTrue(AbstractCondition.isClause(Filters.expr("/* ORDER */ ORDER BY name")));
-        }
-
-        @Test
-        void testIsClause_StringEdgeCases() {
-            assertFalse(AbstractCondition.isClause((String) null));
-            assertTrue(AbstractCondition.isClause("WHERE"));
         }
 
         @Test
@@ -769,7 +771,7 @@ public class AbstractConditionTest extends TestBase {
         }
 
         @Test
-        void testProtectedHelpers_NullArgumentsThrowIllegalArgumentException() {
+        void testProtectedHelpersNullArgumentsThrowIllegalArgumentException() {
             // previously threw NullPointerException
             assertThrows(IllegalArgumentException.class, () -> AbstractCondition.formatNumberLiteral(null));
             assertThrows(IllegalArgumentException.class, () -> AbstractCondition.validateScalarExpression(null, "values"));
@@ -1360,46 +1362,36 @@ public class AbstractConditionTest extends TestBase {
             finalDatesCopy[0].setTime(9_000L);
             assertEquals(1_000L, finalDates[0].getTime());
         }
-
-        @Test
-        void testSnapshotMutableValueRejectsDirectAndIndirectObjectArrayCycles() {
-            final Object[] direct = new Object[1];
-            direct[0] = direct;
-            assertThrows(IllegalArgumentException.class, () -> AbstractCondition.snapshotMutableValue(direct));
-
-            final Object[] left = new Object[1];
-            final Object[] right = new Object[1];
-            left[0] = right;
-            right[0] = left;
-            assertThrows(IllegalArgumentException.class, () -> AbstractCondition.snapshotMutableValue(left));
-        }
     }
 
     @Nested
     class ValueRendering {
         @Test
-        void testParameter2String_Null() {
+        void testFormatParameterNullReturnsNull() {
+            assertNull(AbstractCondition.formatParameter(null, NamingPolicy.NO_CHANGE));
+        }
+
+        @Test
+        void testEqualWithNullValueHasNoParameters() {
             Equal condition = new Equal("name", null);
             List<Object> params = condition.parameters();
             assertEquals(0, params.size());
         }
 
+        @ParameterizedTest(name = "[{index}] formatParameter({0}, {1}) -> {2}")
+        @MethodSource("formatParameterCases")
+        void testFormatParameterLiteralsAndConditions(final Object parameter, final NamingPolicy policy, final String expected) {
+            assertEquals(expected, AbstractCondition.formatParameter(parameter, policy));
+        }
+
         @Test
-        void testParameter2String_StringUsesSqlStandardQuoteDoubling() {
+        void testFormatParameterStringQuoteDoublingInEqual() {
             Equal condition = new Equal("name", "O'Brien");
-            String str = condition.toSql(NamingPolicy.NO_CHANGE);
-            assertEquals("name = 'O''Brien'", str);
+            assertEquals("name = 'O''Brien'", condition.toSql(NamingPolicy.NO_CHANGE));
         }
 
         @Test
-        void testParameter2String_WithCondition() {
-            Equal innerCondition = new Equal("id", 100);
-            String str = AbstractCondition.formatParameter(innerCondition, NamingPolicy.NO_CHANGE);
-            assertEquals("id = 100", str);
-        }
-
-        @Test
-        void testParameter2String_WithIsNull() {
+        void testFormatParameterIsNullSentinelInEqual() {
             Equal condition = new Equal("field", IsNull.NULL);
             String str = condition.toSql(NamingPolicy.NO_CHANGE);
             assertNotNull(str);
@@ -1407,7 +1399,7 @@ public class AbstractConditionTest extends TestBase {
         }
 
         @Test
-        void testParameter2String_WithSubQueryAddsParentheses() {
+        void testFormatParameterSubQueryAddsParenthesesInEqual() {
             SubQuery subQuery = Filters.subQuery("SELECT id FROM users");
             Equal outerCondition = new Equal("userId", subQuery);
             String str = outerCondition.toSql(NamingPolicy.NO_CHANGE);
@@ -1415,45 +1407,7 @@ public class AbstractConditionTest extends TestBase {
         }
 
         @Test
-        void testParameter2StringWithCondition() {
-            Equal eq = Filters.eq("name", "John");
-            String result = AbstractCondition.formatParameter(eq, NamingPolicy.NO_CHANGE);
-            assertEquals("name = 'John'", result);
-        }
-
-        @Test
-        void testParameter2StringWithNull() {
-            String result = AbstractCondition.formatParameter(null, NamingPolicy.NO_CHANGE);
-            assertNull(result);
-        }
-
-        @Test
-        void testParameter2StringWithNumber() {
-            String result = AbstractCondition.formatParameter(123, NamingPolicy.NO_CHANGE);
-            assertEquals("123", result);
-        }
-
-        @Test
-        void testParameter2StringWithString() {
-            String result = AbstractCondition.formatParameter("test", NamingPolicy.NO_CHANGE);
-            assertEquals("'test'", result);
-        }
-
-        @Test
-        void testParameter2String_PreservesDoubleQuotesAndBackslashes() {
-            assertEquals("'a\"b\\c'", AbstractCondition.formatParameter("a\"b\\c", NamingPolicy.NO_CHANGE));
-            assertEquals("'x'' OR 1=1 --'", AbstractCondition.formatParameter("x' OR 1=1 --", NamingPolicy.NO_CHANGE));
-        }
-
-        @Test
-        void testParameter2StringWithConditionAndNamingPolicy() {
-            Equal eq = Filters.eq("firstName", "John");
-            String result = AbstractCondition.formatParameter(eq, NamingPolicy.SNAKE_CASE);
-            assertEquals("first_name = 'John'", result);
-        }
-
-        @Test
-        void testFormatParameter_CharacterIsQuoted() {
+        void testFormatParameterCharacterIsQuoted() {
             // BUG: Previously a Character was rendered via Character.toString(),
             // producing an unquoted bare letter. Worse, a single-quote character would
             // produce a bare "'" that breaks the surrounding SQL.
@@ -1471,11 +1425,11 @@ public class AbstractConditionTest extends TestBase {
         // SQL literals use standard escaping.
         // ---------------------------------------------------------------------
         @Test
-        void testFormatParameter_DateProducesQuotedISOLiteral() {
+        void testFormatParameterDateProducesQuotedLiteral() {
             // BUG: Previously java.util.Date fell through to Date.toString(),
             // emitting an unquoted "Mon Jan 01 ... 1970" sequence that is not valid SQL.
             // After the fix, Date is rendered via N.stringOf and wrapped in single quotes.
-            String result = AbstractCondition.formatParameter(new java.util.Date(0L), NamingPolicy.NO_CHANGE);
+            String result = AbstractCondition.formatParameter(new Date(0L), NamingPolicy.NO_CHANGE);
             assertNotNull(result);
             assertTrue(result.startsWith("'") && result.endsWith("'"), "Date literal must be single-quoted, got: " + result);
             assertFalse(result.contains("PST") || result.contains("PDT") || result.contains("UTC ") || result.contains("GMT "),
@@ -1483,8 +1437,8 @@ public class AbstractConditionTest extends TestBase {
         }
 
         @Test
-        void testFormatParameter_LocalDateTimeProducesQuotedLiteral() {
-            java.time.LocalDateTime ldt = java.time.LocalDateTime.of(2024, 1, 2, 3, 4, 5);
+        void testFormatParameterLocalDateTimeProducesQuotedLiteral() {
+            LocalDateTime ldt = LocalDateTime.of(2024, 1, 2, 3, 4, 5);
             String result = AbstractCondition.formatParameter(ldt, NamingPolicy.NO_CHANGE);
             assertNotNull(result);
             assertTrue(result.startsWith("'") && result.endsWith("'"), "LocalDateTime literal must be single-quoted, got: " + result);
@@ -1492,7 +1446,7 @@ public class AbstractConditionTest extends TestBase {
         }
 
         @Test
-        void testFormatParameter_NaNAndInfinityRejected() {
+        void testFormatParameterNaNAndInfinityRejected() {
             // BUG: Previously NaN / Infinity were emitted as bare "NaN" / "Infinity",
             // which most SQL dialects reject. Callers must use IsNaN / IsInfinite instead.
             assertThrows(IllegalArgumentException.class, () -> AbstractCondition.formatParameter(Double.NaN, NamingPolicy.NO_CHANGE));
@@ -1503,24 +1457,7 @@ public class AbstractConditionTest extends TestBase {
         }
 
         @Test
-        void testFormatParameter_NumberStillUnchanged() {
-            // Regression guard: ordinary numeric values must keep their bare numeric form.
-            assertEquals("123", AbstractCondition.formatParameter(123, NamingPolicy.NO_CHANGE));
-            assertEquals("123.45", AbstractCondition.formatParameter(123.45, NamingPolicy.NO_CHANGE));
-            assertEquals("true", AbstractCondition.formatParameter(Boolean.TRUE, NamingPolicy.NO_CHANGE));
-        }
-
-        @Test
-        void testFormatParameter_TrailingBackslashIsPreserved() {
-            // SQL-standard literals do not assign escape semantics to backslash. A renderer for a
-            // non-standard backslash mode must be dialect-aware rather than changing the value here.
-            String backslashAtEnd = "x" + (char) 92;
-            String result = AbstractCondition.formatParameter(backslashAtEnd, NamingPolicy.NO_CHANGE);
-            assertEquals("'x\\'", result);
-        }
-
-        @Test
-        void testFormatNumberLiteral_JdkIntegralTypesRenderToStringUnchangedAndSubclassesStillValidated() {
+        void testFormatNumberLiteralJdkIntegralTypesAndSubclassesValidated() {
             // exact JDK integral types take the regex-free fast path and must render exactly their toString()
             assertEquals("42", AbstractCondition.formatNumberLiteral(42));
             assertEquals("-42", AbstractCondition.formatNumberLiteral(-42));
@@ -1616,6 +1553,7 @@ public class AbstractConditionTest extends TestBase {
         }
 
         @Test
+        @ResourceLock(Resources.TIME_ZONE)
         void testDateFamilyValuesRenderAsLocalWallClockTextInConditions() {
             // Covers full Timestamp precision, IN/BETWEEN value lists of date-family values, and a Calendar rendered at its
             // instant in the JVM time zone (as it is bound), including a wall-clock time inside a JVM-zone DST gap.
@@ -1627,27 +1565,36 @@ public class AbstractConditionTest extends TestBase {
             assertEquals("d NOT BETWEEN '2020-01-02 03:04:05.0' AND '2020-01-03 00:00:00.0'",
                     Filters.notBetween("d", java.sql.Timestamp.valueOf("2020-01-02 03:04:05"), java.sql.Timestamp.valueOf("2020-01-03 00:00:00")).toString());
 
-            final java.util.TimeZone defaultZone = java.util.TimeZone.getDefault();
+            final TimeZone defaultZone = TimeZone.getDefault();
 
             try {
-                java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("UTC"));
+                TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
 
-                final java.util.Calendar tokyo = new java.util.GregorianCalendar(java.util.TimeZone.getTimeZone("Asia/Tokyo"));
+                final Calendar tokyo = new GregorianCalendar(TimeZone.getTimeZone("Asia/Tokyo"));
                 tokyo.clear();
-                tokyo.set(2020, java.util.Calendar.JANUARY, 2, 3, 4, 5);
+                tokyo.set(2020, Calendar.JANUARY, 2, 3, 4, 5);
                 assertEquals("c = '2020-01-01 18:04:05.0'", Filters.eq("c", tokyo).toString());
                 assertEquals("c IN ('2020-01-01 18:04:05.0')", Filters.in("c", Arrays.asList(tokyo)).toString());
 
                 // 2020-03-08 02:30 is in New York's spring-forward gap; rendering the instant (12:30 the day before in New York)
                 // avoids the one-hour shift the old wall-clock round trip produced ('2020-03-08 03:30:00.0').
-                java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("America/New_York"));
-                final java.util.Calendar gap = new java.util.GregorianCalendar(java.util.TimeZone.getTimeZone("Asia/Tokyo"));
+                TimeZone.setDefault(TimeZone.getTimeZone("America/New_York"));
+                final Calendar gap = new GregorianCalendar(TimeZone.getTimeZone("Asia/Tokyo"));
                 gap.clear();
-                gap.set(2020, java.util.Calendar.MARCH, 8, 2, 30, 0);
+                gap.set(2020, Calendar.MARCH, 8, 2, 30, 0);
                 assertEquals("c = '2020-03-07 12:30:00.0'", Filters.eq("c", gap).toString());
             } finally {
-                java.util.TimeZone.setDefault(defaultZone);
+                TimeZone.setDefault(defaultZone);
             }
+        }
+
+        private static Stream<Arguments> formatParameterCases() {
+            return Stream.of(Arguments.of("test", NamingPolicy.NO_CHANGE, "'test'"), Arguments.of("a\"b\\c", NamingPolicy.NO_CHANGE, "'a\"b\\c'"),
+                    Arguments.of("x' OR 1=1 --", NamingPolicy.NO_CHANGE, "'x'' OR 1=1 --'"), Arguments.of("x\\", NamingPolicy.NO_CHANGE, "'x\\'"),
+                    Arguments.of(123, NamingPolicy.NO_CHANGE, "123"), Arguments.of(123.45, NamingPolicy.NO_CHANGE, "123.45"),
+                    Arguments.of(Boolean.TRUE, NamingPolicy.NO_CHANGE, "true"), Arguments.of(new Equal("id", 100), NamingPolicy.NO_CHANGE, "id = 100"),
+                    Arguments.of(Filters.eq("name", "John"), NamingPolicy.NO_CHANGE, "name = 'John'"),
+                    Arguments.of(Filters.eq("firstName", "John"), NamingPolicy.SNAKE_CASE, "first_name = 'John'"));
         }
     }
 
@@ -1711,39 +1658,38 @@ public class AbstractConditionTest extends TestBase {
     @Nested
     class PropertiesAndSorting {
         @Test
-        void testCreateSortExpression_CollectionRejectsEmptyProperty() {
-            assertThrows(IllegalArgumentException.class,
-                    () -> AbstractCondition.createSortSpec(Arrays.asList("id", ""), com.landawn.abacus.query.SortDirection.ASC));
+        void testCreateSortSpecCollectionRejectsEmptyProperty() {
+            assertThrows(IllegalArgumentException.class, () -> AbstractCondition.createSortSpec(Arrays.asList("id", ""), SortDirection.ASC));
         }
 
         @Test
-        void testCreateSortExpression_CollectionRejectsNullDirection() {
+        void testCreateSortSpecCollectionRejectsNullDirection() {
             assertThrows(IllegalArgumentException.class, () -> AbstractCondition.createSortSpec(Arrays.asList("id"), null));
         }
 
         @Test
-        void testCreateSortExpression_MapRejectsEmptyProperty() {
-            java.util.Map<String, com.landawn.abacus.query.SortDirection> orders = new java.util.LinkedHashMap<>();
-            orders.put("", com.landawn.abacus.query.SortDirection.ASC);
+        void testCreateSortSpecMapRejectsEmptyProperty() {
+            Map<String, SortDirection> orders = new LinkedHashMap<>();
+            orders.put("", SortDirection.ASC);
 
             assertThrows(IllegalArgumentException.class, () -> AbstractCondition.createSortSpec(orders));
         }
 
         @Test
-        void testCreateSortExpression_MapRejectsNullDirection() {
-            java.util.Map<String, com.landawn.abacus.query.SortDirection> orders = new java.util.LinkedHashMap<>();
+        void testCreateSortSpecMapRejectsNullDirection() {
+            Map<String, SortDirection> orders = new LinkedHashMap<>();
             orders.put("id", null);
 
             assertThrows(IllegalArgumentException.class, () -> AbstractCondition.createSortSpec(orders));
         }
 
         @Test
-        void testCreateSortExpression_SinglePropertyRejectsNullDirection() {
+        void testCreateSortSpecSinglePropertyRejectsNullDirection() {
             assertThrows(IllegalArgumentException.class, () -> AbstractCondition.createSortSpec("id", null));
         }
 
         @Test
-        void testCreateSortExpression_StringArrayRejectsEmptyProperty() {
+        void testCreateSortSpecStringArrayRejectsEmptyProperty() {
             assertThrows(IllegalArgumentException.class, () -> AbstractCondition.createSortSpec("id", ""));
         }
 
@@ -1837,7 +1783,7 @@ public class AbstractConditionTest extends TestBase {
             assertEquals(propName + "\n, lastName", AbstractCondition.createSortSpec(propName, "lastName"));
             assertEquals(propName + "\n DESC", AbstractCondition.createSortSpec(propName, SortDirection.DESC));
             assertEquals(propName + "\n DESC, lastName DESC", AbstractCondition.createSortSpec(List.of(propName, "lastName"), SortDirection.DESC));
-            assertEquals(propName + "\n DESC", AbstractCondition.createSortSpec(java.util.Map.of(propName, SortDirection.DESC)));
+            assertEquals(propName + "\n DESC", AbstractCondition.createSortSpec(Map.of(propName, SortDirection.DESC)));
             assertEquals("ORDER BY first_name DESC, last_name DESC",
                     new OrderBy(List.of(propName, "lastName"), SortDirection.DESC).toSql(NamingPolicy.SNAKE_CASE));
         }
@@ -1894,20 +1840,18 @@ public class AbstractConditionTest extends TestBase {
         void testSortKeysAcceptBareKeywordColumnsAcrossDialects(final String bareKeywordCol) {
             final OrderBy ob = new OrderBy(bareKeywordCol, SortDirection.DESC);
             assertEquals("ORDER BY " + bareKeywordCol + " DESC", ob.toSql(NamingPolicy.NO_CHANGE));
-            assertEquals("SELECT id FROM t ORDER BY " + bareKeywordCol + " DESC",
-                    com.landawn.abacus.query.Dsl.PSC.select("id").from("t").append(ob).build().query());
-            final com.landawn.abacus.query.Dsl pg = com.landawn.abacus.query.Dsl.forDialect(
-                    com.landawn.abacus.query.SqlDialect.builder().productInfo(com.landawn.abacus.query.SqlDialect.ProductInfo.of("PostgreSQL")).build());
+            assertEquals("SELECT id FROM t ORDER BY " + bareKeywordCol + " DESC", Dsl.PSC.select("id").from("t").append(ob).build().query());
+            final Dsl pg = Dsl.forDialect(SqlDialect.builder().productInfo(SqlDialect.ProductInfo.of("PostgreSQL")).build());
             assertEquals("SELECT id FROM t ORDER BY " + bareKeywordCol + " DESC", pg.select("id").from("t").append(ob).build().query());
         }
 
         @Test
         void testSortCollectionUsesActualNamesWhenSizeOverflows() {
-            final java.util.AbstractCollection<String> hugeReportedSize = new java.util.AbstractCollection<>() {
+            final AbstractCollection<String> hugeReportedSize = new AbstractCollection<>() {
                 private final List<String> backing = List.of("a", "b");
 
                 @Override
-                public java.util.Iterator<String> iterator() {
+                public Iterator<String> iterator() {
                     return backing.iterator();
                 }
 
@@ -1920,7 +1864,7 @@ public class AbstractConditionTest extends TestBase {
         }
 
         @Test
-        void testConcatPropNames_EmptyArray() {
+        void testDefaultGroupByConstructor() {
             // Testing through GroupBy with no props - just verify it can be created
             GroupBy groupBy = new GroupBy();
             assertNotNull(groupBy);
@@ -2050,30 +1994,11 @@ public class AbstractConditionTest extends TestBase {
         }
 
         @Test
-        void testCreateSortSpecWithSinglePropertyAndDirection() {
-            String result = AbstractCondition.createSortSpec("salary", SortDirection.DESC);
-            assertEquals("salary DESC", result);
-        }
-
-        @Test
-        void testCreateSortSpecWithStrings() {
-            String result = AbstractCondition.createSortSpec("name", "age", "city");
-
-            assertEquals("name, age, city", result);
-        }
-
-        @Test
         void testCreateSortSpecWithTwoColumnCollection() {
             List<String> props = Arrays.asList("col1", "col2");
             String result = AbstractCondition.createSortSpec(props, SortDirection.ASC);
 
             assertEquals("col1 ASC, col2 ASC", result);
-        }
-
-        @Test
-        void testCreateSortSpecWithVarArgs() {
-            String result = AbstractCondition.createSortSpec("col1", "col2", "col3");
-            assertEquals("col1, col2, col3", result);
         }
 
         @Test
@@ -2150,73 +2075,37 @@ public class AbstractConditionTest extends TestBase {
             assertTrue(new OrderBy("name -- /*\n", SortDirection.DESC).toString().endsWith("DESC"));
         }
 
-        @Test
-        void testConcatPropNames_CollectionFourOrMore() {
-            OrderBy orderBy = new OrderBy("col1", "col2", "col3", "col4", "col5");
-            String str = orderBy.toSql(NamingPolicy.NO_CHANGE);
-            assertTrue(str.contains("col1"));
-            assertTrue(str.contains("col2"));
-            assertTrue(str.contains("col3"));
-            assertTrue(str.contains("col4"));
-            assertTrue(str.contains("col5"));
+        @ParameterizedTest(name = "[{index}] {1}")
+        @MethodSource("orderByVarArgsCases")
+        void testCreateSortSpecViaOrderBy(final String[] propNames, final String expectedSql) {
+            OrderBy orderBy = new OrderBy(propNames);
+            assertEquals(expectedSql, orderBy.toSql(NamingPolicy.NO_CHANGE));
+        }
+
+        @ParameterizedTest(name = "[{index}] {1}")
+        @MethodSource("groupByVarArgsCases")
+        void testCreateSortSpecViaGroupBy(final String[] propNames, final String expectedSql) {
+            GroupBy groupBy = new GroupBy(propNames);
+            assertEquals(expectedSql, groupBy.toSql(NamingPolicy.NO_CHANGE));
         }
 
         @Test
-        void testConcatPropNames_CollectionSingleItem() {
-            OrderBy orderBy = new OrderBy("single");
-            String str = orderBy.toSql(NamingPolicy.NO_CHANGE);
-            assertTrue(str.contains("single"));
-        }
-
-        @Test
-        void testConcatPropNames_CollectionThreeItems() {
-            OrderBy orderBy = new OrderBy("a", "b", "c");
-            String str = orderBy.toSql(NamingPolicy.NO_CHANGE);
-            assertTrue(str.contains("a"));
-            assertTrue(str.contains("b"));
-            assertTrue(str.contains("c"));
-        }
-
-        @Test
-        void testConcatPropNames_CollectionTwoItems() {
-            OrderBy orderBy = new OrderBy("first", "second");
-            String str = orderBy.toSql(NamingPolicy.NO_CHANGE);
-            assertTrue(str.contains("first"));
-            assertTrue(str.contains("second"));
-        }
-
-        @Test
-        void testConcatPropNames_FourNames() {
-            GroupBy groupBy = new GroupBy("col1", "col2", "col3", "col4");
-            String str = groupBy.toSql(NamingPolicy.NO_CHANGE);
-            assertTrue(str.contains("col1"));
-            assertTrue(str.contains("col2"));
-            assertTrue(str.contains("col3"));
-            assertTrue(str.contains("col4"));
-        }
-
-        @Test
-        void testConcatPropNames_SingleName() {
-            // Tested indirectly through other condition classes
+        void testSinglePropertyName() {
             Equal condition = new Equal("name", "value");
             assertNotNull(condition.propName());
         }
 
-        @Test
-        void testConcatPropNames_ThreeNames() {
-            GroupBy groupBy = new GroupBy("col1", "col2", "col3");
-            String str = groupBy.toSql(NamingPolicy.NO_CHANGE);
-            assertTrue(str.contains("col1"));
-            assertTrue(str.contains("col2"));
-            assertTrue(str.contains("col3"));
+        private static Stream<Arguments> orderByVarArgsCases() {
+            return Stream.of(Arguments.of(new String[] { "single" }, "ORDER BY single"),
+                    Arguments.of(new String[] { "first", "second" }, "ORDER BY first, second"),
+                    Arguments.of(new String[] { "a", "b", "c" }, "ORDER BY a, b, c"),
+                    Arguments.of(new String[] { "col1", "col2", "col3", "col4", "col5" }, "ORDER BY col1, col2, col3, col4, col5"));
         }
 
-        @Test
-        void testConcatPropNames_TwoNames() {
-            GroupBy groupBy = new GroupBy("col1", "col2");
-            String str = groupBy.toSql(NamingPolicy.NO_CHANGE);
-            assertTrue(str.contains("col1"));
-            assertTrue(str.contains("col2"));
+        private static Stream<Arguments> groupByVarArgsCases() {
+            return Stream.of(Arguments.of(new String[] { "col1", "col2" }, "GROUP BY col1, col2"),
+                    Arguments.of(new String[] { "col1", "col2", "col3" }, "GROUP BY col1, col2, col3"),
+                    Arguments.of(new String[] { "col1", "col2", "col3", "col4" }, "GROUP BY col1, col2, col3, col4"));
         }
     }
 
@@ -2254,7 +2143,7 @@ public class AbstractConditionTest extends TestBase {
     @Nested
     class RenderingAndMetadata {
         @Test
-        void testGetOperator() {
+        void testOperator() {
             AbstractCondition condition = new Equal("name", "John");
             assertEquals(Operator.EQUAL, condition.operator());
 
@@ -2271,7 +2160,7 @@ public class AbstractConditionTest extends TestBase {
         }
 
         @Test
-        void testToString_DefaultNamingPolicy() {
+        void testToStringDefaultNamingPolicy() {
             Equal condition = new Equal("userName", "John");
             String result = condition.toString();
             assertTrue(result.contains("userName"));
@@ -2279,7 +2168,7 @@ public class AbstractConditionTest extends TestBase {
         }
 
         @Test
-        void testToString_WithNamingPolicy() {
+        void testToSqlWithSnakeCaseNamingPolicy() {
             Equal condition = new Equal("userName", "John");
             String result = condition.toSql(NamingPolicy.SNAKE_CASE);
             assertTrue(result.contains("user_name"));
@@ -2287,7 +2176,7 @@ public class AbstractConditionTest extends TestBase {
         }
 
         @Test
-        void testToString_WithNoChangePolicy() {
+        void testToSqlWithNoChangePolicy() {
             Equal condition = new Equal("firstName", "Jane");
             String result = condition.toSql(NamingPolicy.NO_CHANGE);
             assertTrue(result.contains("firstName"));
@@ -2323,11 +2212,11 @@ public class AbstractConditionTest extends TestBase {
             And result = cond1.and(cond2);
             assertNotNull(result);
             assertEquals(Operator.AND, result.operator());
-            assertEquals(Integer.valueOf(2), result.conditions().size());
+            assertEquals(2, result.conditions().size());
         }
 
         @Test
-        void testAnd_NullCondition() {
+        void testAndNullCondition() {
             Equal cond = new Equal("status", "active");
             assertThrows(IllegalArgumentException.class, () -> cond.and(null));
         }
@@ -2340,11 +2229,11 @@ public class AbstractConditionTest extends TestBase {
             Or result = cond1.or(cond2);
             assertNotNull(result);
             assertEquals(Operator.OR, result.operator());
-            assertEquals(Integer.valueOf(2), result.conditions().size());
+            assertEquals(2, result.conditions().size());
         }
 
         @Test
-        void testOr_NullCondition() {
+        void testOrNullCondition() {
             Equal cond = new Equal("status", "active");
             assertThrows(IllegalArgumentException.class, () -> cond.or(null));
         }
@@ -2411,7 +2300,7 @@ public class AbstractConditionTest extends TestBase {
         final String hiddenName = OptionalDependency.class.getName();
         final byte[] bytes;
 
-        try (java.io.InputStream in = subject.getResourceAsStream(subjectName.substring(subjectName.lastIndexOf('.') + 1) + ".class")) {
+        try (InputStream in = subject.getResourceAsStream(subjectName.substring(subjectName.lastIndexOf('.') + 1) + ".class")) {
             assertNotNull(in, subjectName);
             bytes = in.readAllBytes();
         }

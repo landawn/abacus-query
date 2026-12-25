@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import com.landawn.abacus.TestBase;
 import com.landawn.abacus.query.SqlDialect.ProductInfo;
@@ -43,12 +44,11 @@ public class SqlDialectPaginationTest extends TestBase {
             assertEquals("SELECT * FROM users ORDER BY id OFFSET 20 ROWS FETCH NEXT 10 ROWS ONLY", sql);
         }
 
-        @Test
-        void testLimitStyleProductsKeepLimitSyntax() {
-            for (final String product : new String[] { "PostgreSQL", "SQLite", "H2" }) {
-                final String sql = dslFor(product).select("*").from("users").limit(10).build().query();
-                assertEquals("SELECT * FROM users LIMIT 10", sql, product);
-            }
+        @ParameterizedTest(name = "{0}")
+        @ValueSource(strings = { "PostgreSQL", "SQLite", "H2" })
+        void testLimitStyleProductsKeepLimitSyntax(final String product) {
+            final String sql = dslFor(product).select("*").from("users").limit(10).build().query();
+            assertEquals("SELECT * FROM users LIMIT 10", sql, product);
         }
 
         @Test
@@ -181,7 +181,12 @@ public class SqlDialectPaginationTest extends TestBase {
             assertEquals("SELECT * FROM users OFFSET 5 ROWS FETCH NEXT 10 ROWS ONLY",
                     postgres.select("*").from("users").offsetRows(5).append(Criteria.builder().limit("FETCH NEXT 10 ROWS ONLY").build()).build().query());
             assertEquals("SELECT * FROM users LIMIT 10", postgres.select("*").from("users").append(new Limit("FETCH NEXT 10 ROWS ONLY")).build().query());
-            assertThrows(IllegalStateException.class, () -> postgres.select("*").from("users").offset(5).append(new Limit("FETCH NEXT 10 ROWS ONLY")));
+            final SqlBuilder conflict = postgres.select("*").from("users").offset(5);
+            try {
+                assertThrows(IllegalStateException.class, () -> conflict.append(new Limit("FETCH NEXT 10 ROWS ONLY")));
+            } finally {
+                conflict.releaseResources();
+            }
         }
     }
 
@@ -271,11 +276,10 @@ public class SqlDialectPaginationTest extends TestBase {
             assertEquals("SELECT * FROM users LIMIT 5", sql);
         }
 
-        @Test
-        void testPlaceholderExpressionLimitIsRejectedBeforeDialectRendering() {
-            assertThrows(IllegalArgumentException.class, () -> Filters.limit("? OFFSET ?"));
-            assertThrows(IllegalArgumentException.class, () -> Filters.limit(":count"));
-            assertThrows(IllegalArgumentException.class, () -> Filters.limit("#{count}"));
+        @ParameterizedTest(name = "{0}")
+        @ValueSource(strings = { "? OFFSET ?", ":count", "#{count}" })
+        void testPlaceholderExpressionLimitIsRejectedBeforeDialectRendering(final String expression) {
+            assertThrows(IllegalArgumentException.class, () -> Filters.limit(expression));
         }
 
         // Regression: an out-of-int-range FETCH-form Limit was emitted verbatim on MySQL and SQLite, which have no FETCH clause
@@ -299,21 +303,20 @@ public class SqlDialectPaginationTest extends TestBase {
 
     @Nested
     class MutationStatements {
-        @Test
-        void testExplicitFetchRejectedOnUpdateAndDeleteWithoutChangingBuilder() {
-            for (final String product : List.of("MySQL", "MariaDB", "SQLite")) {
-                final Dsl dsl = dslFor(product);
-                final SqlBuilder delete = dsl.deleteFrom("t");
-                assertThrows(IllegalStateException.class, () -> delete.fetchFirstRows(5), product);
-                assertEquals("DELETE FROM t LIMIT 5", delete.limit(5).build().query(), product);
+        @ParameterizedTest(name = "{0}")
+        @ValueSource(strings = { "MySQL", "MariaDB", "SQLite" })
+        void testExplicitFetchRejectedOnUpdateAndDeleteWithoutChangingBuilder(final String product) {
+            final Dsl dsl = dslFor(product);
+            final SqlBuilder delete = dsl.deleteFrom("t");
+            assertThrows(IllegalStateException.class, () -> delete.fetchFirstRows(5), product);
+            assertEquals("DELETE FROM t LIMIT 5", delete.limit(5).build().query(), product);
 
-                final SqlBuilder update = dsl.update("t").set("a");
-                assertThrows(IllegalStateException.class, () -> update.fetchFirstRows(5), product);
-                assertEquals("UPDATE t SET a = ? LIMIT 5", update.limit(5).build().query(), product);
-            }
+            final SqlBuilder update = dsl.update("t").set("a");
+            assertThrows(IllegalStateException.class, () -> update.fetchFirstRows(5), product);
+            assertEquals("UPDATE t SET a = ? LIMIT 5", update.limit(5).build().query(), product);
         }
 
-        @ParameterizedTest
+        @ParameterizedTest(name = "{0}: {1}")
         @CsvSource({ "MySQL, 2147483648", "MySQL, 99999999999", "MariaDB, 2147483648", "MariaDB, 99999999999", "SQLite, 2147483648", "SQLite, 99999999999" })
         void testLargeFetchLimitOnUpdateAndDelete(final String product, final String count) {
             final Dsl dsl = dslFor(product);
@@ -329,7 +332,7 @@ public class SqlDialectPaginationTest extends TestBase {
                             dsl.deleteFrom("t").append(Criteria.builder().where(Filters.eq("b", 2)).limit(first).build()).build()));
         }
 
-        @ParameterizedTest
+        @ParameterizedTest(name = "{0}: {1}")
         @CsvSource({ "MySQL, 2147483648", "MariaDB, 99999999999", "SQLite, 2147483648" })
         void testLargeLimitsWithZeroOffsetDoNotClaimAnOffsetOnDml(final String product, final String count) {
             final Dsl dsl = dslFor(product);

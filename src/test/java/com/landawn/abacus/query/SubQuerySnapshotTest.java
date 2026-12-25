@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.sql.Timestamp;
+import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Calendar;
@@ -31,7 +32,7 @@ import com.landawn.abacus.query.SqlDialect.SqlPolicy;
 import com.landawn.abacus.query.condition.SubQuery;
 import com.landawn.abacus.util.N;
 
-public class SubQuerySnapshotTest extends TestBase {
+class SubQuerySnapshotTest extends TestBase {
 
     @Test
     void testConstructorRejectsNullPolicyAndPlaceholderMetadata() {
@@ -54,7 +55,7 @@ public class SubQuerySnapshotTest extends TestBase {
 
     @Test
     void testBuilderSnapshotRetainsBindingStructureAfterCallerMutation() {
-        final List<Integer> ids = new java.util.ArrayList<>(List.of(1, 2));
+        final List<Integer> ids = new ArrayList<>(List.of(1, 2));
         final SubQuery subquery = Dsl.PSC.select("id").from("users").where(Filters.in("id", ids)).toSubQuery();
         ids.clear();
 
@@ -65,7 +66,7 @@ public class SubQuerySnapshotTest extends TestBase {
     @Test
     void testSnapshotReadsBindingValuesOnlyOnce() {
         final byte[] mutable = { 1 };
-        final List<Object> changing = new java.util.AbstractList<>() {
+        final List<Object> changing = new AbstractList<>() {
             private int reads;
 
             @Override

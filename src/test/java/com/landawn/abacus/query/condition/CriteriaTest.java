@@ -18,10 +18,14 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BiFunction;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import com.landawn.abacus.TestBase;
@@ -40,15 +44,6 @@ public class CriteriaTest extends TestBase {
         void testConstructor() {
             Criteria criteria = Criteria.builder().build();
             assertNotNull(criteria);
-        }
-
-        @Test
-        void testPackageConstructorRejectsDuplicateSingletonClauses() {
-            Where first = new Where(Filters.eq("a", 1));
-            Where second = new Where(Filters.eq("b", 2));
-
-            assertThrows(IllegalArgumentException.class, () -> new Criteria(null, Arrays.asList(first, second)));
-            assertThrows(IllegalArgumentException.class, () -> new Criteria(null, Arrays.asList(new Limit(10), new Limit(20))));
         }
 
         @Test
@@ -120,6 +115,7 @@ public class CriteriaTest extends TestBase {
             Criteria right = Criteria.builder().build();
             Criteria distinct = Criteria.builder().selectModifier("DISTINCT").build();
 
+            assertTrue(left.conditions().isEmpty());
             assertTrue(left.joins().isEmpty());
             assertTrue(left.setOperations().isEmpty());
             assertTrue(left.findConditions(Operator.WHERE).isEmpty());
@@ -144,13 +140,6 @@ public class CriteriaTest extends TestBase {
             assertSame(where, criteria.where());
             assertSame(order, criteria.orderBy());
             assertEquals(List.of(where, order), criteria.conditions());
-        }
-
-        @Test
-        void testEmptyCriteria() {
-            Criteria criteria = Criteria.builder().build();
-            assertTrue(criteria.conditions().isEmpty());
-            assertTrue(criteria.joins().isEmpty());
         }
 
         @Test
@@ -225,34 +214,6 @@ public class CriteriaTest extends TestBase {
         }
 
         @Test
-        void testGetWhere() {
-            Criteria criteria = Criteria.builder().build();
-            Clause where = criteria.where();
-            assertNull(where);
-        }
-
-        @Test
-        void testGetGroupBy() {
-            Criteria criteria = Criteria.builder().build();
-            Clause groupBy = criteria.groupBy();
-            assertNull(groupBy);
-        }
-
-        @Test
-        void testGetHaving() {
-            Criteria criteria = Criteria.builder().build();
-            Clause having = criteria.having();
-            assertNull(having);
-        }
-
-        @Test
-        void testGetSetOperationsWithoutSetClauses() {
-            Criteria criteria = Criteria.builder().build();
-            List<Clause> aggregation = criteria.setOperations();
-            assertNotNull(aggregation);
-        }
-
-        @Test
         void testGetSetOperationsReturnsEmptyListByDefault() {
             Criteria criteria = Criteria.builder().build();
             List<Clause> aggregations = criteria.setOperations();
@@ -275,20 +236,6 @@ public class CriteriaTest extends TestBase {
             assertEquals(Operator.INTERSECT, ops.get(0).operator());
             assertEquals(Operator.UNION, ops.get(1).operator());
             assertEquals(Operator.EXCEPT, ops.get(2).operator());
-        }
-
-        @Test
-        void testGetOrderBy() {
-            Criteria criteria = Criteria.builder().build();
-            Clause orderBy = criteria.orderBy();
-            assertNull(orderBy);
-        }
-
-        @Test
-        void testGetLimit() {
-            Criteria criteria = Criteria.builder().build();
-            Limit limit = criteria.limit();
-            assertNull(limit);
         }
 
         @Test
@@ -327,13 +274,6 @@ public class CriteriaTest extends TestBase {
                     assertEquals(List.of(clause), criteria.findConditions(clause.operator()));
                 }
             }
-        }
-
-        @Test
-        void testConditions() {
-            Criteria criteria = Criteria.builder().build();
-            List<Condition> conditions = criteria.conditions();
-            assertNotNull(conditions);
         }
 
         @Test
@@ -1300,13 +1240,6 @@ public class CriteriaTest extends TestBase {
             assertEquals(criteria.hashCode(), criteria.toBuilder().build().hashCode());
         }
 
-        @Test
-        void testPreselect() {
-            Criteria criteria = Criteria.builder().build();
-            String selectModifier = criteria.selectModifier();
-            assertNull(selectModifier);
-        }
-
         // testClearAll removed - Criteria is now immutable
         @Test
         void testPreselectChaining() {
@@ -1326,12 +1259,6 @@ public class CriteriaTest extends TestBase {
             Criteria criteria = Criteria.builder().selectModifier(null).build();
             // Should not throw error
             assertNotNull(criteria);
-        }
-
-        @Test
-        void testPreselectSetter() {
-            Criteria criteria = Criteria.builder().selectModifier("DISTINCT").build();
-            assertEquals("DISTINCT", criteria.selectModifier());
         }
     }
 
@@ -1462,20 +1389,6 @@ public class CriteriaTest extends TestBase {
         }
 
         @Test
-        void testJoinEntity() {
-            Criteria criteria = Criteria.builder().join("orders", Filters.on("users.id", "orders.user_id")).build();
-            assertNotNull(criteria);
-            assertEquals(" JOIN orders ON users.id = orders.user_id", criteria.toSql(NamingPolicy.NO_CHANGE));
-        }
-
-        @Test
-        void testJoinEntityWithCondition() {
-            Condition condition = Filters.equal("user_id", "id");
-            Criteria criteria = Criteria.builder().join("orders", condition).build();
-            assertNotNull(criteria);
-        }
-
-        @Test
         void testJoinMultiple() {
             List<String> tables = Arrays.asList("orders", "order_items");
             Equal eq = Filters.eq("orders.id", "order_items.order_id");
@@ -1493,6 +1406,7 @@ public class CriteriaTest extends TestBase {
             List<Join> joins = criteria.joins();
             assertEquals(1, joins.size());
             assertEquals(Operator.JOIN, joins.get(0).operator());
+            assertEquals(" JOIN orders ON users.id = orders.user_id", criteria.toSql(NamingPolicy.NO_CHANGE));
         }
 
         @Test
@@ -1643,129 +1557,66 @@ public class CriteriaTest extends TestBase {
         }
 
         // ---- Convenience join method tests ----
-        @Test
-        void testInnerJoin() {
-            // entity + ON connector overload (the entity-only overload always throws: a qualified join needs ON/USING)
-            Criteria criteria1 = Criteria.builder().innerJoin("orders", Filters.on("users.id", "orders.user_id")).build();
-            List<Join> joins1 = criteria1.joins();
+        @ParameterizedTest(name = "{0}")
+        @MethodSource("qualifiedJoinBuilders")
+        void testQualifiedJoinConvenienceMethods(final Operator expectedOperator, final SingleQualifiedJoin singleJoin, final MultiQualifiedJoin multiJoin) {
+            // entity + ON connector overload; null condition is rejected because qualified joins require ON/USING
+            final Criteria criteria1 = singleJoin.apply(Criteria.builder(), "orders", Filters.on("users.id", "orders.user_id")).build();
+            final List<Join> joins1 = criteria1.joins();
             assertEquals(1, joins1.size());
-            assertEquals(Operator.INNER_JOIN, joins1.get(0).operator());
-            assertThrows(IllegalArgumentException.class, () -> Criteria.builder().innerJoin("orders", (Condition) null));
+            assertEquals(expectedOperator, joins1.get(0).operator());
+            assertThrows(IllegalArgumentException.class, () -> singleJoin.apply(Criteria.builder(), "orders", null));
 
             // entity + condition overload
-            Equal eq = Filters.eq("users.id", "orders.user_id");
-            Criteria criteria2 = Criteria.builder().innerJoin("orders", eq).build();
-            List<Join> joins2 = criteria2.joins();
+            final Equal eq = Filters.eq("users.id", "orders.user_id");
+            final Criteria criteria2 = singleJoin.apply(Criteria.builder(), "orders", eq).build();
+            final List<Join> joins2 = criteria2.joins();
             assertEquals(1, joins2.size());
-            assertEquals(Operator.INNER_JOIN, joins2.get(0).operator());
+            assertEquals(expectedOperator, joins2.get(0).operator());
             assertEquals(eq, joins2.get(0).condition());
 
             // multi-entity overload
-            List<String> tables = Arrays.asList("orders", "order_items");
-            Criteria criteria3 = Criteria.builder().innerJoin(tables, eq).build();
-            List<Join> joins3 = criteria3.joins();
+            final List<String> tables = Arrays.asList("orders", "order_items");
+            final Criteria criteria3 = multiJoin.apply(Criteria.builder(), tables, eq).build();
+            final List<Join> joins3 = criteria3.joins();
             assertEquals(1, joins3.size());
-            assertEquals(Operator.INNER_JOIN, joins3.get(0).operator());
+            assertEquals(expectedOperator, joins3.get(0).operator());
             assertEquals(2, joins3.get(0).joinEntities().size());
         }
 
-        @Test
-        void testLeftJoin() {
-            Criteria criteria1 = Criteria.builder().leftJoin("orders", Filters.on("users.id", "orders.user_id")).build();
-            List<Join> joins1 = criteria1.joins();
-            assertEquals(1, joins1.size());
-            assertEquals(Operator.LEFT_JOIN, joins1.get(0).operator());
-            assertThrows(IllegalArgumentException.class, () -> Criteria.builder().leftJoin("orders", (Condition) null));
+        static Stream<Arguments> qualifiedJoinBuilders() {
+            return Stream.of(
+                    Arguments.of(Operator.INNER_JOIN, (SingleQualifiedJoin) (b, e, c) -> b.innerJoin(e, c),
+                            (MultiQualifiedJoin) (b, es, c) -> b.innerJoin(es, c)),
+                    Arguments.of(Operator.LEFT_JOIN, (SingleQualifiedJoin) (b, e, c) -> b.leftJoin(e, c), (MultiQualifiedJoin) (b, es, c) -> b.leftJoin(es, c)),
+                    Arguments.of(Operator.RIGHT_JOIN, (SingleQualifiedJoin) (b, e, c) -> b.rightJoin(e, c),
+                            (MultiQualifiedJoin) (b, es, c) -> b.rightJoin(es, c)),
+                    Arguments.of(Operator.FULL_JOIN, (SingleQualifiedJoin) (b, e, c) -> b.fullJoin(e, c),
+                            (MultiQualifiedJoin) (b, es, c) -> b.fullJoin(es, c)));
+        }
 
-            Equal eq = Filters.eq("users.id", "orders.user_id");
-            Criteria criteria2 = Criteria.builder().leftJoin("orders", eq).build();
-            List<Join> joins2 = criteria2.joins();
+        @ParameterizedTest(name = "{0}")
+        @MethodSource("conditionlessJoinBuilders")
+        void testConditionlessJoinConvenienceMethods(final Operator expectedOperator, final BiFunction<Builder, String, Builder> singleJoin,
+                final BiFunction<Builder, List<String>, Builder> multiJoin, final String singleTable, final List<String> tables) {
+            final Criteria criteria1 = singleJoin.apply(Criteria.builder(), singleTable).build();
+            final List<Join> joins1 = criteria1.joins();
+            assertEquals(1, joins1.size());
+            assertEquals(expectedOperator, joins1.get(0).operator());
+
+            final Criteria criteria2 = multiJoin.apply(Criteria.builder(), tables).build();
+            final List<Join> joins2 = criteria2.joins();
             assertEquals(1, joins2.size());
-            assertEquals(Operator.LEFT_JOIN, joins2.get(0).operator());
-            assertEquals(eq, joins2.get(0).condition());
-
-            List<String> tables = Arrays.asList("orders", "order_items");
-            Criteria criteria3 = Criteria.builder().leftJoin(tables, eq).build();
-            List<Join> joins3 = criteria3.joins();
-            assertEquals(1, joins3.size());
-            assertEquals(Operator.LEFT_JOIN, joins3.get(0).operator());
-            assertEquals(2, joins3.get(0).joinEntities().size());
+            assertEquals(expectedOperator, joins2.get(0).operator());
+            assertEquals(2, joins2.get(0).joinEntities().size());
         }
 
-        @Test
-        void testRightJoin() {
-            Criteria criteria1 = Criteria.builder().rightJoin("orders", Filters.on("users.id", "orders.user_id")).build();
-            List<Join> joins1 = criteria1.joins();
-            assertEquals(1, joins1.size());
-            assertEquals(Operator.RIGHT_JOIN, joins1.get(0).operator());
-            assertThrows(IllegalArgumentException.class, () -> Criteria.builder().rightJoin("orders", (Condition) null));
-
-            Equal eq = Filters.eq("users.id", "orders.user_id");
-            Criteria criteria2 = Criteria.builder().rightJoin("orders", eq).build();
-            List<Join> joins2 = criteria2.joins();
-            assertEquals(1, joins2.size());
-            assertEquals(Operator.RIGHT_JOIN, joins2.get(0).operator());
-            assertEquals(eq, joins2.get(0).condition());
-
-            List<String> tables = Arrays.asList("orders", "order_items");
-            Criteria criteria3 = Criteria.builder().rightJoin(tables, eq).build();
-            List<Join> joins3 = criteria3.joins();
-            assertEquals(1, joins3.size());
-            assertEquals(Operator.RIGHT_JOIN, joins3.get(0).operator());
-            assertEquals(2, joins3.get(0).joinEntities().size());
-        }
-
-        @Test
-        void testFullJoin() {
-            Criteria criteria1 = Criteria.builder().fullJoin("orders", Filters.on("users.id", "orders.user_id")).build();
-            List<Join> joins1 = criteria1.joins();
-            assertEquals(1, joins1.size());
-            assertEquals(Operator.FULL_JOIN, joins1.get(0).operator());
-            assertThrows(IllegalArgumentException.class, () -> Criteria.builder().fullJoin("orders", (Condition) null));
-
-            Equal eq = Filters.eq("users.id", "orders.user_id");
-            Criteria criteria2 = Criteria.builder().fullJoin("orders", eq).build();
-            List<Join> joins2 = criteria2.joins();
-            assertEquals(1, joins2.size());
-            assertEquals(Operator.FULL_JOIN, joins2.get(0).operator());
-            assertEquals(eq, joins2.get(0).condition());
-
-            List<String> tables = Arrays.asList("orders", "order_items");
-            Criteria criteria3 = Criteria.builder().fullJoin(tables, eq).build();
-            List<Join> joins3 = criteria3.joins();
-            assertEquals(1, joins3.size());
-            assertEquals(Operator.FULL_JOIN, joins3.get(0).operator());
-            assertEquals(2, joins3.get(0).joinEntities().size());
-        }
-
-        @Test
-        void testCrossJoin() {
-            Criteria criteria1 = Criteria.builder().crossJoin("colors").build();
-            List<Join> joins1 = criteria1.joins();
-            assertEquals(1, joins1.size());
-            assertEquals(Operator.CROSS_JOIN, joins1.get(0).operator());
-
-            List<String> tables = Arrays.asList("sizes", "colors");
-            Criteria criteria3 = Criteria.builder().crossJoin(tables).build();
-            List<Join> joins3 = criteria3.joins();
-            assertEquals(1, joins3.size());
-            assertEquals(Operator.CROSS_JOIN, joins3.get(0).operator());
-            assertEquals(2, joins3.get(0).joinEntities().size());
-        }
-
-        @Test
-        void testNaturalJoin() {
-            Criteria criteria1 = Criteria.builder().naturalJoin("employees").build();
-            List<Join> joins1 = criteria1.joins();
-            assertEquals(1, joins1.size());
-            assertEquals(Operator.NATURAL_JOIN, joins1.get(0).operator());
-
-            List<String> tables = Arrays.asList("employees", "departments");
-            Criteria criteria3 = Criteria.builder().naturalJoin(tables).build();
-            List<Join> joins3 = criteria3.joins();
-            assertEquals(1, joins3.size());
-            assertEquals(Operator.NATURAL_JOIN, joins3.get(0).operator());
-            assertEquals(2, joins3.get(0).joinEntities().size());
+        static Stream<Arguments> conditionlessJoinBuilders() {
+            return Stream.of(
+                    Arguments.of(Operator.CROSS_JOIN, (BiFunction<Builder, String, Builder>) (b, e) -> b.crossJoin(e),
+                            (BiFunction<Builder, List<String>, Builder>) (b, es) -> b.crossJoin(es), "colors", Arrays.asList("sizes", "colors")),
+                    Arguments.of(Operator.NATURAL_JOIN, (BiFunction<Builder, String, Builder>) (b, e) -> b.naturalJoin(e),
+                            (BiFunction<Builder, List<String>, Builder>) (b, es) -> b.naturalJoin(es), "employees", Arrays.asList("employees", "departments")));
         }
 
         @Test
@@ -1924,11 +1775,6 @@ public class CriteriaTest extends TestBase {
         }
 
         @Test
-        void testWhere_RejectsNestedCriteria() {
-            assertThrows(IllegalArgumentException.class, () -> Criteria.builder().where(Criteria.builder().build()));
-        }
-
-        @Test
         void testWhereAndHavingStringRejectBlankExpression() {
             assertTrue(assertThrows(IllegalArgumentException.class, () -> Criteria.builder().where("   ")).getMessage().contains("expr"));
             assertTrue(assertThrows(IllegalArgumentException.class, () -> Criteria.builder().having("   ")).getMessage().contains("expr"));
@@ -1936,14 +1782,6 @@ public class CriteriaTest extends TestBase {
             assertThrows(IllegalArgumentException.class, () -> Criteria.builder().having(""));
             assertThrows(IllegalArgumentException.class, () -> Criteria.builder().where((String) null));
             assertThrows(IllegalArgumentException.class, () -> Criteria.builder().having((String) null));
-        }
-
-        @Test
-        void testWhereCondition() {
-            Condition condition = Filters.equal("name", "John");
-            Criteria criteria = Criteria.builder().where(condition).build();
-            assertNotNull(criteria);
-            assertNotNull(criteria.where());
         }
 
         @Test
@@ -1955,6 +1793,7 @@ public class CriteriaTest extends TestBase {
         @Test
         void testWhereRejectsNestedCriteriaCondition() {
             Builder builder = Criteria.builder();
+            assertThrows(IllegalArgumentException.class, () -> builder.where(Criteria.builder().build()));
             Criteria nested = Criteria.builder().where(Filters.equal("status", "active")).build();
             assertThrows(IllegalArgumentException.class, () -> builder.where(nested));
         }
@@ -1972,11 +1811,6 @@ public class CriteriaTest extends TestBase {
         }
 
         @Test
-        void testWhereStringWithNullCondition() {
-            assertThrows(IllegalArgumentException.class, () -> Criteria.builder().where((String) null));
-        }
-
-        @Test
         void testWhereWithNullCondition() {
             assertThrows(IllegalArgumentException.class, () -> Criteria.builder().where((Condition) null));
         }
@@ -1989,13 +1823,6 @@ public class CriteriaTest extends TestBase {
             Clause where = criteria.where();
             assertNotNull(where);
             assertEquals(whereCondition, where);
-        }
-
-        @Test
-        void testWhereWithWhereOperator() {
-            Where where = new Where(Filters.equal("status", "active"));
-            Criteria criteria = Criteria.builder().where(where).build();
-            assertNotNull(criteria.where());
         }
 
         @Test
@@ -2181,20 +2008,8 @@ public class CriteriaTest extends TestBase {
         }
 
         @Test
-        void testGroupByThreeColumns() {
-            Criteria criteria = Criteria.builder().groupBy("year", SortDirection.DESC, "month", SortDirection.ASC, "day", SortDirection.DESC).build();
-            assertNotNull(criteria);
-        }
-
-        @Test
         void testGroupByTwoColumns() {
             Criteria criteria = Criteria.builder().groupBy("year", SortDirection.DESC, "month", SortDirection.ASC).build();
-            assertNotNull(criteria);
-        }
-
-        @Test
-        void testGroupByVarargs() {
-            Criteria criteria = Criteria.builder().groupBy("department", "year").build();
             assertNotNull(criteria);
         }
 
@@ -2269,11 +2084,6 @@ public class CriteriaTest extends TestBase {
         }
 
         @Test
-        void testHavingStringWithNullCondition() {
-            assertThrows(IllegalArgumentException.class, () -> Criteria.builder().having((String) null));
-        }
-
-        @Test
         void testHavingWithHavingOperator() {
             com.landawn.abacus.query.condition.Having having = new com.landawn.abacus.query.condition.Having(Filters.expr("COUNT(*) > 5"));
             Criteria criteria = Criteria.builder().having(having).build();
@@ -2343,12 +2153,6 @@ public class CriteriaTest extends TestBase {
         }
 
         @Test
-        void testOrderByAscVarargs() {
-            Criteria criteria = Criteria.builder().orderByAsc("name", "age").build();
-            assertNotNull(criteria);
-        }
-
-        @Test
         void testOrderByDesc() {
             Criteria criteria = Criteria.builder().orderByDesc("createdDate", "id").build();
 
@@ -2359,12 +2163,6 @@ public class CriteriaTest extends TestBase {
         @Test
         void testOrderByDescCollection() {
             Criteria criteria = Criteria.builder().orderByDesc(Arrays.asList("price", "rating")).build();
-            assertNotNull(criteria);
-        }
-
-        @Test
-        void testOrderByDescVarargs() {
-            Criteria criteria = Criteria.builder().orderByDesc("created_date", "updated_date").build();
             assertNotNull(criteria);
         }
 
@@ -2430,18 +2228,6 @@ public class CriteriaTest extends TestBase {
         void testOrderByRejectsUsingCondition() {
             Builder builder = Criteria.builder();
             assertThrows(IllegalArgumentException.class, () -> builder.orderBy(Filters.using("id")));
-        }
-
-        @Test
-        void testOrderByThreeColumns() {
-            Criteria criteria = Criteria.builder().orderBy("name", SortDirection.ASC, "age", SortDirection.DESC, "email", SortDirection.ASC).build();
-            assertNotNull(criteria);
-        }
-
-        @Test
-        void testOrderByTwoColumns() {
-            Criteria criteria = Criteria.builder().orderBy("name", SortDirection.ASC, "age", SortDirection.DESC).build();
-            assertNotNull(criteria);
         }
 
         @Test
@@ -2573,18 +2359,6 @@ public class CriteriaTest extends TestBase {
         }
 
         @Test
-        void testLimitInt() {
-            Criteria criteria = Criteria.builder().limit(20).build();
-            assertNotNull(criteria);
-            assertNotNull(criteria.limit());
-        }
-
-        @Test
-        void testLimitNullConditionThrows() {
-            assertThrows(IllegalArgumentException.class, () -> Criteria.builder().limit((Limit) null));
-        }
-
-        @Test
         void testLimitNullMessageNamesLimit() {
             final IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> Criteria.builder().limit((Limit) null));
 
@@ -2650,44 +2424,22 @@ public class CriteriaTest extends TestBase {
             assertEquals(List.of(1, 44), result.parameters());
         }
 
-        @Test
-        void testUnion() {
-            com.landawn.abacus.query.condition.SubQuery subQuery = Filters.subQuery("SELECT * FROM archived_users");
-            Criteria criteria = Criteria.builder().union(subQuery).build();
+        @ParameterizedTest(name = "{0}")
+        @MethodSource("setOperationBuilders")
+        void testSetOperationConvenienceMethods(final Operator expectedOperator, final BiFunction<Builder, SubQuery, Builder> op, final String table) {
+            final SubQuery subQuery = Filters.subQuery("SELECT * FROM " + table);
+            final Criteria criteria = op.apply(Criteria.builder(), subQuery).build();
             assertNotNull(criteria);
-            assertTrue(criteria.setOperations().size() > 0);
+            assertEquals(1, criteria.setOperations().size());
+            assertEquals(expectedOperator, criteria.setOperations().get(0).operator());
         }
 
-        @Test
-        void testUnionAll() {
-            com.landawn.abacus.query.condition.SubQuery subQuery = Filters.subQuery("SELECT * FROM archived_users");
-            Criteria criteria = Criteria.builder().unionAll(subQuery).build();
-            assertNotNull(criteria);
-            assertTrue(criteria.setOperations().size() > 0);
-        }
-
-        @Test
-        void testIntersect() {
-            com.landawn.abacus.query.condition.SubQuery subQuery = Filters.subQuery("SELECT * FROM premium_users");
-            Criteria criteria = Criteria.builder().intersect(subQuery).build();
-            assertNotNull(criteria);
-            assertTrue(criteria.setOperations().size() > 0);
-        }
-
-        @Test
-        void testExcept() {
-            com.landawn.abacus.query.condition.SubQuery subQuery = Filters.subQuery("SELECT * FROM blocked_users");
-            Criteria criteria = Criteria.builder().except(subQuery).build();
-            assertNotNull(criteria);
-            assertTrue(criteria.setOperations().size() > 0);
-        }
-
-        @Test
-        void testMinus() {
-            com.landawn.abacus.query.condition.SubQuery subQuery = Filters.subQuery("SELECT * FROM inactive_users");
-            Criteria criteria = Criteria.builder().minus(subQuery).build();
-            assertNotNull(criteria);
-            assertTrue(criteria.setOperations().size() > 0);
+        static Stream<Arguments> setOperationBuilders() {
+            return Stream.of(Arguments.of(Operator.UNION, (BiFunction<Builder, SubQuery, Builder>) Builder::union, "archived_users"),
+                    Arguments.of(Operator.UNION_ALL, (BiFunction<Builder, SubQuery, Builder>) Builder::unionAll, "archived_users"),
+                    Arguments.of(Operator.INTERSECT, (BiFunction<Builder, SubQuery, Builder>) Builder::intersect, "premium_users"),
+                    Arguments.of(Operator.EXCEPT, (BiFunction<Builder, SubQuery, Builder>) Builder::except, "blocked_users"),
+                    Arguments.of(Operator.MINUS, (BiFunction<Builder, SubQuery, Builder>) Builder::minus, "inactive_users"));
         }
 
         @Test
@@ -3558,5 +3310,15 @@ public class CriteriaTest extends TestBase {
         CustomOrderByClause() {
             super(Operator.ORDER_BY, Filters.expr("name"));
         }
+    }
+
+    @FunctionalInterface
+    private interface SingleQualifiedJoin {
+        Builder apply(Builder builder, String entity, Condition condition);
+    }
+
+    @FunctionalInterface
+    private interface MultiQualifiedJoin {
+        Builder apply(Builder builder, List<String> entities, Condition condition);
     }
 }

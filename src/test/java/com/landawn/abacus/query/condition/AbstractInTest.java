@@ -1,5 +1,6 @@
 package com.landawn.abacus.query.condition;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -10,15 +11,20 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
 import java.util.AbstractCollection;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Date;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -26,6 +32,8 @@ import org.junit.jupiter.api.Test;
 import com.landawn.abacus.TestBase;
 import com.landawn.abacus.query.Dsl;
 import com.landawn.abacus.query.Filters;
+import com.landawn.abacus.query.entity.Account;
+import com.landawn.abacus.query.entity.AccountContact;
 import com.landawn.abacus.util.NamingPolicy;
 
 public class AbstractInTest extends TestBase {
@@ -171,7 +179,7 @@ public class AbstractInTest extends TestBase {
             assertNotSame(exposedParameter, condition.parameters().get(0));
 
             assertEquals("payload IN ('[1, 2]')", condition.toSql(NamingPolicy.NO_CHANGE));
-            assertTrue(Arrays.equals(new byte[] { 1, 2 }, (byte[]) condition.parameters().get(0)));
+            assertArrayEquals(new byte[] { 1, 2 }, (byte[]) condition.parameters().get(0));
             assertEquals(originalSnapshot, condition);
             assertEquals(originalSnapshot.hashCode(), condition.hashCode());
         }
@@ -218,16 +226,16 @@ public class AbstractInTest extends TestBase {
         // Beans.getPropValue fallback read a null intermediate bean as the leaf's primitive default (contact.id -> 0).
         @Test
         void testRowValueFallbackLookupRejectsNullIntermediateBeanInsteadOfZeroDefault() {
-            final com.landawn.abacus.query.entity.Account noContact = new com.landawn.abacus.query.entity.Account();
+            final Account noContact = new Account();
             noContact.setId(6);
 
             final IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
                     () -> new In(List.of("id", "contact.id"), List.of(noContact)).parameters());
             assertEquals("valueRows[0] must not contain null elements; null found at index 1", error.getMessage());
 
-            final com.landawn.abacus.query.entity.Account withContact = new com.landawn.abacus.query.entity.Account();
+            final Account withContact = new Account();
             withContact.setId(6);
-            withContact.setContact(new com.landawn.abacus.query.entity.AccountContact(9));
+            withContact.setContact(new AccountContact(9));
             assertEquals(List.of(6L, 9L), new In(List.of("id", "contact.id"), List.of(withContact)).parameters());
 
             // An unknown dotted name is still reported by the full lookup.
@@ -252,10 +260,10 @@ public class AbstractInTest extends TestBase {
         @Test
         void testRowValueTuplesSnapshotMutableElementsAndDefensivelyExposeThem() {
             final byte[] first = { 1 };
-            final java.util.Date second = new java.util.Date(1000L);
+            final Date second = new Date(1000L);
             final TestRowAbstractIn condition = new TestRowAbstractIn(Arrays.asList("a", "b"), Arrays.asList(Arrays.asList(first, second)));
             final TestRowAbstractIn originalSnapshot = new TestRowAbstractIn(Arrays.asList("a", "b"),
-                    Arrays.asList(Arrays.asList(new byte[] { 1 }, new java.util.Date(1000L))));
+                    Arrays.asList(Arrays.asList(new byte[] { 1 }, new Date(1000L))));
             final int hashBeforeMutation = condition.hashCode();
 
             first[0] = 9;
@@ -268,11 +276,11 @@ public class AbstractInTest extends TestBase {
             assertNotSame(first, tuple.get(0));
             assertEquals(1, ((byte[]) tuple.get(0))[0]);
             assertNotSame(second, tuple.get(1));
-            assertEquals(1000L, ((java.util.Date) tuple.get(1)).getTime());
+            assertEquals(1000L, ((Date) tuple.get(1)).getTime());
 
             ((byte[]) condition.parameters().get(0))[0] = 5;
             assertEquals(1, ((byte[]) condition.parameters().get(0))[0]);
-            assertEquals(1000L, ((java.util.Date) condition.parameters().get(1)).getTime());
+            assertEquals(1000L, ((Date) condition.parameters().get(1)).getTime());
         }
 
         @Test
@@ -334,7 +342,7 @@ public class AbstractInTest extends TestBase {
 
         @Test
         void testRowValueMapSnapshotsAcceptCovariantArraysAndAppendCachedBindings() {
-            final java.util.Collection<Map<String, Object>> covariantMapRows = new AbstractCollection<>() {
+            final Collection<Map<String, Object>> covariantMapRows = new AbstractCollection<>() {
                 @SuppressWarnings("unchecked")
                 private final Map<String, Object>[] rows = new Map[] { Map.of("a", 1, "b", 2), Map.of("a", 3, "b", 4) };
 
@@ -364,7 +372,7 @@ public class AbstractInTest extends TestBase {
 
         @Test
         void testRowValueBeanSnapshotsAcceptCovariantArrays() {
-            final java.util.Collection<RowBeanA> covariantBeanRows = new AbstractCollection<>() {
+            final Collection<RowBeanA> covariantBeanRows = new AbstractCollection<>() {
                 private final RowBeanA[] rows = { new RowBeanA(1, "X"), new RowBeanA(2, "Y") };
 
                 @Override
@@ -440,7 +448,7 @@ public class AbstractInTest extends TestBase {
                 assertEquals(List.of(1, 2, 3, 4), tuples.parameters());
             }
 
-            for (final Object value : List.of(new byte[] { 5 }, new java.util.Date(0), SqlExpression.of("ref"), new SubQuery("SELECT 1"))) {
+            for (final Object value : List.of(new byte[] { 5 }, new Date(0), SqlExpression.of("ref"), new SubQuery("SELECT 1"))) {
                 final List<?> mixed = List.of(rows.get(0), List.of(3, value));
                 assertFalse(AbstractCondition.hasPlainMembershipValues(new In(keys, mixed)));
                 assertFalse(AbstractCondition.hasPlainMembershipValues(new NotIn(keys, mixed)));
@@ -564,9 +572,8 @@ public class AbstractInTest extends TestBase {
             assertCannotAppend(condition.values());
         }
 
-        // V3-4: an unknown dotted name through a List or Map property was reported as a null element when that property
-        // was null ("valueRows[0] must not contain null elements; null found at index 1") and as an unknown property
-        // otherwise; it is now reported as unknown whatever the row holds.
+        // An unknown dotted name through a List or Map property must always be reported as an unknown property
+        // regardless of whether that intermediate property is null or populated.
         @Test
         void testRowValueUnknownDottedNameIsReportedAsUnknownWhateverTheRowHolds() {
             final List<ContainerBean> rows = List.of(new ContainerBean(1L, null, null), new ContainerBean(1L, List.of(new ChildBean(3)), Map.of("code", 4)));
@@ -653,16 +660,16 @@ public class AbstractInTest extends TestBase {
 
         @Test
         void testUsesRowValueConstructorIsFinalAndProtectedAgainstLayoutMismatch() throws Exception {
-            assertTrue(java.lang.reflect.Modifier.isFinal(AbstractIn.class.getMethod("usesRowValueConstructor").getModifiers()));
+            assertTrue(Modifier.isFinal(AbstractIn.class.getMethod("usesRowValueConstructor").getModifiers()));
 
-            final AbstractIn scalar = new In("id", java.util.List.of(1, 2));
+            final AbstractIn scalar = new In("id", List.of(1, 2));
             assertFalse(scalar.usesRowValueConstructor());
-            assertEquals(java.util.List.of(1, 2), scalar.parameters());
+            assertEquals(List.of(1, 2), scalar.parameters());
             assertEquals("id IN (1, 2)", scalar.toSql(NamingPolicy.NO_CHANGE));
 
-            final AbstractIn tuple = new In(java.util.List.of("a", "b"), java.util.List.of(java.util.List.of(1, 2), java.util.List.of(3, 4)));
+            final AbstractIn tuple = new In(List.of("a", "b"), List.of(List.of(1, 2), List.of(3, 4)));
             assertTrue(tuple.usesRowValueConstructor());
-            assertEquals(java.util.List.of(1, 2, 3, 4), tuple.parameters());
+            assertEquals(List.of(1, 2, 3, 4), tuple.parameters());
             assertEquals("(a, b) IN ((1, 2), (3, 4))", tuple.toSql(NamingPolicy.NO_CHANGE));
 
             final AbstractIn empty = new EmptyAbstractIn();
@@ -771,7 +778,7 @@ public class AbstractInTest extends TestBase {
 
             final List<Object> mixedOut2 = new ArrayList<>();
             mixed.appendParametersTo(mixedOut2);
-            assertTrue(Arrays.equals(new byte[] { 7 }, (byte[]) mixedOut2.get(0)));
+            assertArrayEquals(new byte[] { 7 }, (byte[]) mixedOut2.get(0));
             assertEquals("v", mixedOut2.get(1));
 
             // Uninitialized default-constructed instance appends nothing.
@@ -929,15 +936,15 @@ public class AbstractInTest extends TestBase {
         }
 
         /**
-         * Regression: IN with {@link java.util.Date} values must render them as quoted
+         * Regression: IN with {@link Date} values must render them as quoted
          * SQL date literals, not Java's {@code Date.toString()} form.
          */
         @Test
         void testToString_DateValuesAreQuoted() {
-            final TestAbstractIn condition = new TestAbstractIn("orderDate", Arrays.asList(new java.util.Date(0L), new java.util.Date(86400000L)));
+            final TestAbstractIn condition = new TestAbstractIn("orderDate", Arrays.asList(new Date(0L), new Date(86400000L)));
             final String sql = condition.toSql(NamingPolicy.NO_CHANGE);
             assertTrue(sql.contains("'"), "Date values must be quoted, got: " + sql);
-            assertTrue(!sql.contains("Wed Dec") && !sql.contains("Thu Jan") && !sql.contains("PST"),
+            assertFalse(sql.contains("Wed Dec") || sql.contains("Thu Jan") || sql.contains("PST"),
                     "Output must not contain Java's Date.toString() form, got: " + sql);
         }
 
@@ -979,7 +986,7 @@ public class AbstractInTest extends TestBase {
         void testNullMembershipListDiffersFromAPopulatedList() throws Exception {
             final In valued = new In("status", List.of("open"));
             final In cleared = new In("status", List.of("open"));
-            final java.lang.reflect.Field values = AbstractIn.class.getDeclaredField("values");
+            final Field values = AbstractIn.class.getDeclaredField("values");
             values.setAccessible(true);
             values.set(cleared, null);
 
@@ -1060,8 +1067,8 @@ public class AbstractInTest extends TestBase {
 
         @Test
         void testScalarCollectionsInMembershipListsRetainTheirEqualityContract() {
-            final java.util.Set<Integer> forward = new java.util.LinkedHashSet<>(List.of(1, 2));
-            final java.util.Set<Integer> reverse = new java.util.LinkedHashSet<>(List.of(2, 1));
+            final Set<Integer> forward = new LinkedHashSet<>(List.of(1, 2));
+            final Set<Integer> reverse = new LinkedHashSet<>(List.of(2, 1));
             final In first = new In("payload", List.of(forward));
             final In second = new In("payload", List.of(reverse));
             assertEquals(first, second);

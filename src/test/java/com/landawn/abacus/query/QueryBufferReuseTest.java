@@ -10,10 +10,15 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
-class QueryBufferReuseTest {
+import com.landawn.abacus.TestBase;
+
+class QueryBufferReuseTest extends TestBase {
     @Test
     void testOversizedSqlBuffersAreDiscarded() {
         final StringBuilder oversized = QueryUtil.borrowSqlBuffer();
@@ -34,21 +39,20 @@ class QueryBufferReuseTest {
         }
     }
 
-    @Test
-    void testProjectionLargerThanThePoolLimitAvoidsDoublingTheBuffer() {
+    @ParameterizedTest(name = "{0} columns")
+    @ValueSource(ints = { 1345, 1350, 1500 })
+    void testProjectionLargerThanThePoolLimitAvoidsDoublingTheBuffer(final int count) {
         final StringBuilder first = QueryUtil.borrowSqlBuffer();
         final StringBuilder second = QueryUtil.borrowSqlBuffer();
         try {
             // At 1345 columns the projection still fits and the SELECT and FROM text takes it over the limit.
-            for (final int count : new int[] { 1345, 1350, 1500 }) {
-                final List<String> columns = java.util.stream.IntStream.range(0, count).mapToObj(i -> "column_" + i).toList();
-                final SqlBuilder builder = Dsl.PSC.select(columns).from("t");
-                final int capacity = builder._sb.capacity();
-                final String sql = builder.build().query();
-                assertEquals("SELECT " + String.join(", ", columns) + " FROM t", sql);
-                assertTrue(sql.length() > 16 * 1024);
-                assertTrue(capacity < sql.length() * 3 / 2, () -> "Capacity " + capacity + " for " + sql.length() + " characters");
-            }
+            final List<String> columns = IntStream.range(0, count).mapToObj(i -> "column_" + i).toList();
+            final SqlBuilder builder = Dsl.PSC.select(columns).from("t");
+            final int capacity = builder._sb.capacity();
+            final String sql = builder.build().query();
+            assertEquals("SELECT " + String.join(", ", columns) + " FROM t", sql);
+            assertTrue(sql.length() > 16 * 1024);
+            assertTrue(capacity < sql.length() * 3 / 2, () -> "Capacity " + capacity + " for " + sql.length() + " characters");
         } finally {
             QueryUtil.recycleSqlBuffer(second);
             QueryUtil.recycleSqlBuffer(first);
@@ -61,7 +65,7 @@ class QueryBufferReuseTest {
         final StringBuilder first = QueryUtil.borrowSqlBuffer();
         final StringBuilder second = QueryUtil.borrowSqlBuffer();
         try {
-            final String[] columns = java.util.stream.IntStream.range(0, 700).mapToObj(i -> "column_" + i).toArray(String[]::new);
+            final String[] columns = IntStream.range(0, 700).mapToObj(i -> "column_" + i).toArray(String[]::new);
             final String sql = Dsl.PSC.select(columns).from("users").build().query();
             assertEquals("SELECT " + String.join(", ", columns) + " FROM users", sql);
             assertTrue(sql.length() > 8254);

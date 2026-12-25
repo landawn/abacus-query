@@ -1,8 +1,10 @@
 package com.landawn.abacus.query.condition;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -17,24 +19,24 @@ import com.landawn.abacus.util.NamingPolicy;
 public class ComposableCellTest extends TestBase {
 
     @Test
-    void testDefaultConstructor_EmptyState() {
+    void testDefaultConstructorEmptyState() {
         final EmptyComposableCell left = new EmptyComposableCell();
         final EmptyComposableCell right = new EmptyComposableCell();
 
-        assertTrue(left.condition() == null);
+        assertNull(left.condition());
         assertTrue(left.parameters().isEmpty());
         assertEquals(left, right);
         assertEquals(left.hashCode(), right.hashCode());
     }
 
     @Test
-    void testConstructor_NullOperatorThrowsIllegalArgumentException() {
+    void testConstructorNullOperatorThrowsIllegalArgumentException() {
         // A null operator is an IllegalArgumentException (previously threw NullPointerException).
         assertThrows(IllegalArgumentException.class, () -> new TestComposableCell(null, Filters.eq("status", "ACTIVE")));
     }
 
     @Test
-    void testGetCondition() {
+    void testCondition() {
         final Equal wrapped = Filters.eq("status", "ACTIVE");
         final TestComposableCell cell = new TestComposableCell(Operator.NOT, wrapped);
 
@@ -56,29 +58,12 @@ public class ComposableCellTest extends TestBase {
         final byte[] first = (byte[]) cell.parameters().get(0);
         first[0] = 9;
 
-        assertTrue(Arrays.equals(new byte[] { 1 }, (byte[]) cell.parameters().get(0)));
+        assertArrayEquals(new byte[] { 1 }, (byte[]) cell.parameters().get(0));
         assertEquals("NOT (payload = '[1]')", cell.toString());
     }
 
     @Test
-    void testQuantifiedCellIsNoPredicate() {
-        // Like Cell, the constructor does not judge the operator; every composition rejects a quantified operand.
-        final ComposableCell quantified = new TestComposableCell(Operator.ANY, Filters.eq("a", 1));
-        assertThrows(IllegalArgumentException.class, () -> quantified.and(Filters.eq("b", 2)));
-        assertThrows(IllegalArgumentException.class, () -> new Where(quantified));
-    }
-
-    // An anonymous subclass has an empty simple name; the composition error message must still name its type.
-    @Test
-    void testCompositionErrorNamesAnAnonymousConditionType() {
-        final ComposableCell anonymous = new ComposableCell(Operator.NOT, new Where(Filters.eq("a", 1))) {
-        };
-        final IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> anonymous.and(Filters.eq("b", 2)));
-        assertTrue(e.getMessage().startsWith("Condition " + anonymous.getClass().getName() + " with operator 'NOT'"), e.getMessage());
-    }
-
-    @Test
-    void testDefaultConstructorToString_NullOperator() {
+    void testToSqlWithDefaultConstructorNullOperator() {
         // A ComposableCell created via the package-private default constructor has a
         // null operator (mirrors Kryo deserialization of partially-populated state).
         // Calling toString() must not NPE.
@@ -95,7 +80,7 @@ public class ComposableCellTest extends TestBase {
     }
 
     @Test
-    void testToString() {
+    void testToSqlWithSnakeCaseNamingPolicy() {
         final TestComposableCell cell = new TestComposableCell(Operator.NOT, Filters.eq("userName", "ACTIVE"));
 
         final String sql = cell.toSql(NamingPolicy.SNAKE_CASE);
@@ -113,7 +98,7 @@ public class ComposableCellTest extends TestBase {
     }
 
     @Test
-    void testHashCode_DifferentCondition() {
+    void testHashCodeDifferentCondition() {
         final TestComposableCell left = new TestComposableCell(Operator.NOT, Filters.eq("status", "ACTIVE"));
         final TestComposableCell right = new TestComposableCell(Operator.NOT, Filters.eq("status", "INACTIVE"));
 
@@ -150,11 +135,28 @@ public class ComposableCellTest extends TestBase {
     }
 
     @Test
-    void testEquals_DifferentCondition() {
+    void testEqualsDifferentCondition() {
         final TestComposableCell left = new TestComposableCell(Operator.NOT, Filters.eq("status", "ACTIVE"));
         final TestComposableCell right = new TestComposableCell(Operator.NOT, Filters.eq("status", "INACTIVE"));
 
         assertNotEquals(left, right);
+    }
+
+    @Test
+    void testCompositionRejectsQuantifiedCell() {
+        // Like Cell, the constructor does not judge the operator; every composition rejects a quantified operand.
+        final ComposableCell quantified = new TestComposableCell(Operator.ANY, Filters.eq("a", 1));
+        assertThrows(IllegalArgumentException.class, () -> quantified.and(Filters.eq("b", 2)));
+        assertThrows(IllegalArgumentException.class, () -> new Where(quantified));
+    }
+
+    // An anonymous subclass has an empty simple name; the composition error message must still name its type.
+    @Test
+    void testCompositionErrorNamesAnonymousConditionType() {
+        final ComposableCell anonymous = new ComposableCell(Operator.NOT, new Where(Filters.eq("a", 1))) {
+        };
+        final IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> anonymous.and(Filters.eq("b", 2)));
+        assertTrue(e.getMessage().startsWith("Condition " + anonymous.getClass().getName() + " with operator 'NOT'"), e.getMessage());
     }
 
     private static final class TestComposableCell extends ComposableCell {

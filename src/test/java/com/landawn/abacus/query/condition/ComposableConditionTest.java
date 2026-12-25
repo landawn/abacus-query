@@ -45,30 +45,10 @@ public class ComposableConditionTest extends TestBase {
     }
 
     @Test
-    void testAnd_NullCondition() {
+    void testAndNullCondition() {
         final TestComposableCondition left = new TestComposableCondition("status", "ACTIVE");
 
         assertThrows(IllegalArgumentException.class, () -> left.and(null));
-    }
-
-    @Test
-    void testAndOrTrustedConstructionMatchesPublicConstructors() {
-        final Equal left = new Equal("status", "ACTIVE");
-        final Equal right = new Equal("type", "ADMIN");
-
-        final And andResult = left.and(right);
-        final And andExpected = new And(left, right);
-        assertEquals(andExpected, andResult);
-        assertEquals(andExpected.hashCode(), andResult.hashCode());
-        assertEquals(java.util.List.of("ACTIVE", "ADMIN"), andResult.parameters());
-        assertEquals("((status = 'ACTIVE') AND (type = 'ADMIN'))", andResult.toSql(NamingPolicy.NO_CHANGE));
-
-        final Or orResult = left.or(right);
-        final Or orExpected = new Or(left, right);
-        assertEquals(orExpected, orResult);
-        assertEquals(orExpected.hashCode(), orResult.hashCode());
-        assertEquals(java.util.List.of("ACTIVE", "ADMIN"), orResult.parameters());
-        assertEquals("((status = 'ACTIVE') OR (type = 'ADMIN'))", orResult.toSql(NamingPolicy.NO_CHANGE));
     }
 
     @Test
@@ -83,10 +63,30 @@ public class ComposableConditionTest extends TestBase {
     }
 
     @Test
-    void testOr_NullCondition() {
+    void testOrNullCondition() {
         final TestComposableCondition left = new TestComposableCondition("status", "ACTIVE");
 
         assertThrows(IllegalArgumentException.class, () -> left.or(null));
+    }
+
+    @Test
+    void testAndOrTrustedConstructionMatchesPublicConstructors() {
+        final Equal left = new Equal("status", "ACTIVE");
+        final Equal right = new Equal("type", "ADMIN");
+
+        final And andResult = left.and(right);
+        final And andExpected = new And(left, right);
+        assertEquals(andExpected, andResult);
+        assertEquals(andExpected.hashCode(), andResult.hashCode());
+        assertEquals(List.of("ACTIVE", "ADMIN"), andResult.parameters());
+        assertEquals("((status = 'ACTIVE') AND (type = 'ADMIN'))", andResult.toSql(NamingPolicy.NO_CHANGE));
+
+        final Or orResult = left.or(right);
+        final Or orExpected = new Or(left, right);
+        assertEquals(orExpected, orResult);
+        assertEquals(orExpected.hashCode(), orResult.hashCode());
+        assertEquals(List.of("ACTIVE", "ADMIN"), orResult.parameters());
+        assertEquals("((status = 'ACTIVE') OR (type = 'ADMIN'))", orResult.toSql(NamingPolicy.NO_CHANGE));
     }
 
     // Verifies XOR expands to the documented OR-of-ANDs structure.
@@ -106,11 +106,11 @@ public class ComposableConditionTest extends TestBase {
         assertEquals(expected, result);
         assertEquals(expected.hashCode(), result.hashCode());
         assertEquals(expected.toSql(NamingPolicy.NO_CHANGE), result.toSql(NamingPolicy.NO_CHANGE));
-        assertEquals(java.util.List.of("ACTIVE", "ADMIN", "ACTIVE", "ADMIN"), result.parameters());
+        assertEquals(List.of("ACTIVE", "ADMIN", "ACTIVE", "ADMIN"), result.parameters());
     }
 
     @Test
-    void testXor_NullCondition() {
+    void testXorNullCondition() {
         final TestComposableCondition left = new TestComposableCondition("status", "ACTIVE");
 
         assertThrows(IllegalArgumentException.class, () -> left.xor(null));
@@ -259,15 +259,14 @@ public class ComposableConditionTest extends TestBase {
     }
 
     private static final class TestComposableCondition extends ComposableCondition {
+        private final String propName;
         private final Object value;
 
         TestComposableCondition(final String propName, final Object value) {
             super(Operator.EQUAL);
-            this.value = value;
             this.propName = propName;
+            this.value = value;
         }
-
-        private final String propName;
 
         @Override
         public ImmutableList<Object> parameters() {

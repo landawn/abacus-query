@@ -2,7 +2,6 @@ package com.landawn.abacus.query.condition;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -77,10 +76,10 @@ public class RightJoinTest extends TestBase {
     }
 
     @Test
-    @SuppressWarnings("deprecation")
-    void testDeprecatedSingleArgConstructorAlwaysThrows() {
+    void testConstructorRejectsNullCondition() {
         final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new RightJoin("orders", (Condition) null));
         assertTrue(ex.getMessage().contains("RIGHT JOIN requires a non-null ON/USING predicate"), ex.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> new RightJoin(Arrays.asList("customers", "orders"), null));
 
         // The advertised alternatives work.
         assertEquals("RIGHT JOIN orders ON a.id = b.id", new RightJoin("orders", ON_AB).toSql(NamingPolicy.NO_CHANGE));
@@ -88,7 +87,6 @@ public class RightJoinTest extends TestBase {
     }
 
     @Test
-    @SuppressWarnings("deprecation")
     void testEntityValidationPrecedesPredicateCheck() {
         // A null/blank entity is reported as such, not as a missing join predicate.
         final String entityMessage = "must not be null, empty, or blank";
@@ -101,7 +99,6 @@ public class RightJoinTest extends TestBase {
         assertTrue(ex.getMessage().contains(entityMessage), ex.getMessage());
     }
 
-    @SuppressWarnings("deprecation")
     @Test
     void testUnterminatedBlockCommentInJoinEntityIsRejected() {
         // An open "/*" in the entity would comment out the ON predicate and everything rendered after the join.
@@ -154,16 +151,6 @@ public class RightJoinTest extends TestBase {
     }
 
     @Test
-    @SuppressWarnings("deprecation")
-    void testGetCondition_Null() {
-        // A RIGHT JOIN can no longer be condition-less: the single-argument form always throws.
-        final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new RightJoin("customers", (Condition) null));
-        assertTrue(ex.getMessage().contains("RIGHT JOIN requires a non-null ON/USING predicate"), ex.getMessage());
-        assertThrows(IllegalArgumentException.class, () -> new RightJoin("customers", null));
-        assertThrows(IllegalArgumentException.class, () -> new RightJoin(Arrays.asList("customers", "orders"), null));
-    }
-
-    @Test
     void testParameters() {
         Equal activeCondition = Filters.eq("active", true);
         RightJoin join = Filters.rightJoin("users", activeCondition);
@@ -196,13 +183,6 @@ public class RightJoinTest extends TestBase {
         List<Object> params = join.parameters();
         assertNotNull(params);
         assertTrue(params.isEmpty());
-    }
-
-    @Test
-    void testAllRightTableRows() {
-        RightJoin join = new RightJoin("customers", new Equal("orders.customer_id", "customers.id"));
-        assertNotNull(join);
-        assertEquals(Operator.RIGHT_JOIN, join.operator());
     }
 
     @Test
@@ -284,14 +264,6 @@ public class RightJoinTest extends TestBase {
     }
 
     @Test
-    void testToString_WithCondition() {
-        RightJoin join = new RightJoin("products p", new Equal("order_items.product_id", "p.id"));
-        String result = join.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(result.contains("RIGHT JOIN"));
-        assertTrue(result.contains("products p"));
-    }
-
-    @Test
     void testToStringWithCondition() {
         On onClause = Filters.on("products.supplier_id", "suppliers.id");
         RightJoin join = Filters.rightJoin("suppliers", onClause);
@@ -300,13 +272,6 @@ public class RightJoinTest extends TestBase {
         assertTrue(result.contains("RIGHT JOIN"));
         assertTrue(result.contains("suppliers"));
         assertTrue(result.contains("ON"));
-    }
-
-    @Test
-    void testFindMissingRelationships() {
-        RightJoin join = new RightJoin("products p", new Equal("order_items.product_id", "p.id"));
-        assertNotNull(join.condition());
-        assertEquals(Operator.RIGHT_JOIN, join.operator());
     }
 
     @Test
@@ -331,31 +296,5 @@ public class RightJoinTest extends TestBase {
         assertFalse(join1.equals(join4));
         assertFalse(join1.equals(null));
         assertFalse(join1.equals("not a RightJoin"));
-    }
-
-    @Test
-    void testEquals_DifferentEntities() {
-        RightJoin join1 = new RightJoin("orders", ON_AB);
-        RightJoin join2 = new RightJoin("products", ON_AB);
-        assertNotEquals(join1, join2);
-    }
-
-    @Test
-    void testEquals_EqualObjects() {
-        RightJoin join1 = new RightJoin("orders o", new Equal("a", "b"));
-        RightJoin join2 = new RightJoin("orders o", new Equal("a", "b"));
-        assertEquals(join1, join2);
-    }
-
-    @Test
-    void testEquals_Null() {
-        RightJoin join = new RightJoin("orders", ON_AB);
-        assertNotEquals(null, join);
-    }
-
-    @Test
-    void testEquals_SameObject() {
-        RightJoin join = new RightJoin("orders", ON_AB);
-        assertEquals(join, join);
     }
 }

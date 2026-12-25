@@ -45,7 +45,6 @@ import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -81,11 +80,6 @@ import com.landawn.abacus.util.NamingPolicy;
 import com.landawn.abacus.util.Throwables;
 
 public class AbstractQueryBuilderTest extends TestBase {
-
-    @BeforeEach
-    void setUp() {
-        // No setup needed for constant testing
-    }
 
     @Nested
     class BuilderConfiguration {
@@ -6942,15 +6936,10 @@ public class AbstractQueryBuilderTest extends TestBase {
             assertTrue(sql.indexOf("ASC") < sql.indexOf("DESC"), sql);
         }
 
-        @Test
-        void testOrderByRejectsBlockAndHashCommentTokens() {
-            assertThrows(IllegalArgumentException.class, () -> PSC.select("*").from("users").orderBy("id/*comment*/").build().query());
-            assertThrows(IllegalArgumentException.class, () -> PSC.select("*").from("users").orderBy("id#comment").build().query());
-        }
-
-        @Test
-        void testOrderByRejectsCommentToken() {
-            assertThrows(IllegalArgumentException.class, () -> PSC.select("*").from("users").orderBy("id--").build().query());
+        @ParameterizedTest
+        @ValueSource(strings = { "id/*comment*/", "id#comment", "id--" })
+        void testOrderByRejectsCommentTokens(final String expr) {
+            assertThrows(IllegalArgumentException.class, () -> PSC.select("*").from("users").orderBy(expr).build().query());
         }
 
         @Test
@@ -12783,13 +12772,6 @@ public class AbstractQueryBuilderTest extends TestBase {
 
             assertTrue(result.contains("WHERE"));
             assertTrue(result.endsWith("/ 1"));
-        }
-
-        @Test
-        void testNullCallbackDoesNotConsumeAnOpenBuilder() {
-            final SqlBuilder builder = Dsl.PSC.select("id").from("account");
-            assertThrows(IllegalArgumentException.class, () -> builder.apply((Throwables.Function<SP, Object, RuntimeException>) null));
-            assertEquals("SELECT id FROM account", builder.build().query());
         }
 
         @Test

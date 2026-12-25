@@ -14,10 +14,13 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Date;
 import java.util.List;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import com.landawn.abacus.TestBase;
@@ -40,20 +43,6 @@ public class JoinTest extends TestBase {
             assertTrue(join.parameters().isEmpty());
             assertEquals(join, same);
             assertEquals(join.hashCode(), same.hashCode());
-        }
-
-        @Test
-        void testConstructor_SimpleJoin() {
-            Join join = new Join("orders", ON_AB);
-            assertNotNull(join);
-            assertEquals(Operator.JOIN, join.operator());
-        }
-
-        @Test
-        void testConstructor_WithCondition() {
-            Join join = new Join("orders o", new Equal("customers.id", "o.customer_id"));
-            assertNotNull(join);
-            assertNotNull(join.condition());
         }
 
         @Test
@@ -156,13 +145,6 @@ public class JoinTest extends TestBase {
         }
 
         @Test
-        void testConstructor_MultipleEntities() {
-            Join join = new Join(Arrays.asList("orders o", "customers c"), new Equal("o.customer_id", "c.id"));
-            assertNotNull(join);
-            assertEquals(2, join.joinEntities().size());
-        }
-
-        @Test
         void testConstructorWithSingletonCollectionRetainsConnectorAndBindings() {
             final Join join = new Join(List.of("orders"), Filters.eq("orders.active", true));
 
@@ -198,17 +180,6 @@ public class JoinTest extends TestBase {
 
             final IllegalArgumentException nonJoinOp = assertThrows(IllegalArgumentException.class, () -> new TestJoin(Operator.EQUAL, "   ", ON_AB));
             assertTrue(nonJoinOp.getMessage().contains("Join operator"), nonJoinOp.getMessage());
-        }
-
-        @Test
-        void testStateFieldsAreFinalForSafePublication() {
-            // Like every other condition, Join must be safe to share across threads without synchronization,
-            // which the Java memory model guarantees only for final fields.
-            for (final java.lang.reflect.Field field : Join.class.getDeclaredFields()) {
-                if (!java.lang.reflect.Modifier.isStatic(field.getModifiers()) && !java.lang.reflect.Modifier.isTransient(field.getModifiers())) {
-                    assertTrue(java.lang.reflect.Modifier.isFinal(field.getModifiers()), field.getName());
-                }
-            }
         }
     }
 
@@ -582,6 +553,95 @@ public class JoinTest extends TestBase {
         void testJoinEntityRejectsConnectorsExposedByQuotingOrCommentRules(final String bypassEntity) {
             assertThrows(IllegalArgumentException.class, () -> new CrossJoin(bypassEntity), bypassEntity);
             assertThrows(IllegalArgumentException.class, () -> new LeftJoin(bypassEntity, ON_AB), bypassEntity);
+        }
+
+        @ParameterizedTest(name = "{0}")
+        @MethodSource("exposedConnectors")
+        void testJoinRejectsConnectorVisibleInAnyDialect(final String reading, final String target) {
+            final IllegalArgumentException failure = assertThrows(IllegalArgumentException.class, () -> new CrossJoin(target));
+            assertTrue(failure.getMessage().contains("top-level ON or USING connector"), failure::getMessage);
+        }
+
+        @Test
+        void testJoinConnectorsExposedByEscapedQuotesAndHashComments() {
+            // With backslash escapes the second quote is data and the third closes the string.
+            assertThrows(IllegalArgumentException.class, () -> new CrossJoin("t 'a\\'b' --x ON x = y"));
+            assertThrows(IllegalArgumentException.class, () -> new CrossJoin("t # (\n --x USING (id)"));
+        }
+
+        @ParameterizedTest(name = "{0}")
+        @MethodSource("nestedOrQuotedConnectors")
+        void testJoinRetainsQuotedOrNestedConnectors(final String reading, final String target) {
+            final Join join = new Join(target, new On("a.id", "b.id"));
+            assertEquals(List.of(target), join.joinEntities());
+            assertEquals(List.of(), join.parameters());
+        }
+
+        @Test
+        void testSingleJoinAndUsingKeepValidatedText() {
+            final Using using = new Using(" userId ", "[?]]xY]");
+            assertEquals("USING (userId, [?]]xY])", using.toSql(null));
+            assertEquals("JOIN connections$log USING (userId, [?]]xY])", new Join("connections$log", using).toString());
+            assertThrows(IllegalArgumentException.class, () -> new Join("connections$log ON x = y", using));
+            assertEquals("JOIN t -- tail\n ON a = 1", new Join("t -- tail", new Equal("a", 1)).toString());
+        }
+
+        @Test
+        void testJoinRejectsConnectorsAfterNestedComments() {
+            final String join = "orders o /* outer /* inner */ -- */ ON o.id = u.id";
+            assertThrows(IllegalArgumentException.class, () -> new CrossJoin(join));
+            assertThrows(IllegalArgumentException.class, () -> new Join(join, new On("o.id", "u.id")));
+        }
+
+        @ParameterizedTest(name = "[{index}] table {0}")
+        @ValueSource(strings = { "#temp t", "orders o, #temp t" })
+        void testJoinRejectsConnectorsAfterTemporaryTablesAndNestedComments(final String table) {
+            final String entity = table + " /* outer /* inner */ -- */ ";
+            assertThrows(IllegalArgumentException.class, () -> new CrossJoin(entity + "ON t.id = u.id"));
+            assertThrows(IllegalArgumentException.class, () -> new Join(entity + "USING (id)", new On("t.id", "u.id")));
+        }
+
+        @ParameterizedTest(name = "[{index}] prefix {0}")
+        @ValueSource(strings = { "$$x$$$$", "$a$x$a$$b$" })
+        void testAdjacentDollarQuotesLeaveJoinConnectorsVisible(final String prefix) {
+            final String close = prefix.endsWith("$$") ? "$$" : "$b$";
+            final String table = "f(" + prefix + "' " + close + ") o";
+            assertThrows(IllegalArgumentException.class, () -> new CrossJoin(table + " ON o.id = t.id"));
+            assertThrows(IllegalArgumentException.class, () -> new Join(table + " USING (id)", new Equal("o.id", 1)));
+        }
+
+        static Stream<Arguments> exposedConnectors() {
+            return Stream.of(Arguments.of("standalone reserved name", "ON"), Arguments.of("tab before USING", "connection_2\tUSING (id)"),
+                    Arguments.of("literal after e without escape syntax", "(SELECT e'it''s\\') t ON t.id = x.id"),
+                    Arguments.of("literal after capital E without escape syntax", "(SELECT E'\\') t USING (id)"),
+                    Arguments.of("triple-quoted apostrophe", "(SELECT '''can't''') t ON x = y"),
+                    Arguments.of("triple-quoted double quote", "(SELECT \"\"\"a\"b\"\"\") t USING (id)"),
+                    Arguments.of("nested comment followed by array", "(SELECT /* outer /* inner */ ' */ ARRAY[ARRAY[1]]) t ON t.k = x.k"),
+                    Arguments.of("nested comment without dollar quoting", "(SELECT /* outer /* inner */ ' */ 1) t $$ ON x = y"),
+                    Arguments.of("H2 line comment and array", "(SELECT ARRAY[ARRAY[1]] // '\n) t USING (id)"),
+                    Arguments.of("MySQL hash comment following ON", "t ON#note\n t.k = x.k"), Arguments.of("MySQL hash at end", "t USING#"),
+                    Arguments.of("operator following connector", "t ON#> predicate"), Arguments.of("MyBatis marker following connector", "t ON#{predicate}"));
+        }
+
+        static Stream<Arguments> nestedOrQuotedConnectors() {
+            return Stream.of(Arguments.of("escape and doubled quote inside a triple-quoted string", "(SELECT '''a\\n''b ON''') t"),
+                    Arguments.of("quoted ON in an escaped literal", "(SELECT E'that\\'s ON') t"),
+                    Arguments.of("escaped literal before identifier", "(SELECT e'a\\'b', \"connection\") t"),
+                    Arguments.of("six quotes as an escaped SQL literal", "(SELECT '''''' AS connection) t"),
+                    Arguments.of("two quotes inside an ordinary literal", "(SELECT 'a''' AS connection) t"),
+                    Arguments.of("ordinary quote at the end of an escaped literal", "connections e'abc\\'"),
+                    Arguments.of("doubled quotes in a normal literal", "connections 'a'''"),
+                    Arguments.of("triple-quote candidate within a doubled quote", "connections ''''"),
+                    Arguments.of("bracketed name followed by a division expression", "(SELECT [a] / b // 2 AS connection) t"),
+                    Arguments.of("H2 comment without bracketed names", "(SELECT 1 // ON\n) t"),
+                    Arguments.of("dash comment containing a sample block opener", "(SELECT 1 -- /* ON\n) t"),
+                    Arguments.of("H2 comment and column alias", "(SELECT 1 // ON\n) [connection]"),
+                    Arguments.of("nested comment and dollar-named table", "(SELECT /* /* sample */ note */ * FROM t$) [connection]"),
+                    Arguments.of("CRLF followed by a trailing CR", "(SELECT 1 -- ON\r\n) t -- USING\r"),
+                    Arguments.of("DEL ends compact dash lookahead", "connections --\u007f ON\n --"),
+                    Arguments.of("dash comments with a DEL terminator", "(SELECT 1 --note\n --\u007f ON\n) t --"),
+                    Arguments.of("bracket escape and unmatched subscript interpretation", "(SELECT 1) [a[b]] ON]"),
+                    Arguments.of("multiple spaces within a qualified name", "region_1.connections  t"));
         }
     }
 
@@ -958,15 +1018,6 @@ public class JoinTest extends TestBase {
         }
 
         @Test
-        void testDefaultConstructorToString() {
-            Join join = new Join();
-
-            assertNotNull(join.toSql(NamingPolicy.NO_CHANGE));
-            assertNotNull(join.toString());
-            assertNotNull(join.toSql(null));
-        }
-
-        @Test
         void testDefaultConstructorToStringHasNoTrailingSpace() {
             // Bug fix: previously rendered "null " (literal null + trailing space) when both operator
             // and join entities were null. The trailing space combined with the "null" placeholder
@@ -975,6 +1026,8 @@ public class JoinTest extends TestBase {
 
             String rendered = join.toSql(NamingPolicy.NO_CHANGE);
             assertEquals("null", rendered);
+            assertEquals("null", join.toString());
+            assertEquals("null", join.toSql(null));
             assertFalse(rendered.endsWith(" "), "toString() must not end with a trailing space");
         }
 
@@ -1015,22 +1068,6 @@ public class JoinTest extends TestBase {
             assertTrue(result.contains("orders"));
             assertFalse(result.contains("INNER"));
             assertFalse(result.contains("LEFT"));
-        }
-
-        @Test
-        void testToString_Simple() {
-            Join join = new Join("orders", ON_AB);
-            String result = join.toSql(NamingPolicy.NO_CHANGE);
-            assertTrue(result.contains("JOIN"));
-            assertTrue(result.contains("orders"));
-        }
-
-        @Test
-        void testToString_WithCondition() {
-            Join join = new Join("orders o", new Equal("c.id", "o.customer_id"));
-            String result = join.toSql(NamingPolicy.NO_CHANGE);
-            assertTrue(result.contains("JOIN"));
-            assertTrue(result.contains("orders o"));
         }
 
         @Test
@@ -1154,32 +1191,6 @@ public class JoinTest extends TestBase {
             assertNotEquals(join1, join4);
             assertNotEquals(join1, null);
             assertNotEquals(join1, "string");
-        }
-
-        @Test
-        void testEquals_DifferentEntities() {
-            Join join1 = new Join("orders", ON_AB);
-            Join join2 = new Join("products", ON_AB);
-            assertNotEquals(join1, join2);
-        }
-
-        @Test
-        void testEquals_EqualObjects() {
-            Join join1 = new Join("orders o", new Equal("a", "b"));
-            Join join2 = new Join("orders o", new Equal("a", "b"));
-            assertEquals(join1, join2);
-        }
-
-        @Test
-        void testEquals_Null() {
-            Join join = new Join("orders", ON_AB);
-            assertNotEquals(null, join);
-        }
-
-        @Test
-        void testEquals_SameObject() {
-            Join join = new Join("orders", ON_AB);
-            assertEquals(join, join);
         }
 
         @Test

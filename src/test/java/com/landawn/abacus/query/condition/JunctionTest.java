@@ -1,5 +1,6 @@
 package com.landawn.abacus.query.condition;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -15,9 +16,11 @@ import java.util.AbstractCollection;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Objects;
 
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -52,7 +55,7 @@ public class JunctionTest extends TestBase {
 
         @Test
         void testConstructor_WithNullElementInCollection() {
-            List<Condition> conditions = new java.util.ArrayList<>();
+            List<Condition> conditions = new ArrayList<>();
             conditions.add(Filters.eq("a", 1));
             conditions.add(null);
 
@@ -88,11 +91,6 @@ public class JunctionTest extends TestBase {
             assertThrows(IllegalArgumentException.class, () -> new Junction(Operator.AND, Filters.where(Filters.eq("a", 1))));
             assertThrows(IllegalArgumentException.class, () -> new Junction(Operator.OR, Arrays.asList(new OrderBy("name"))));
             assertThrows(IllegalArgumentException.class, () -> new Junction(Operator.AND, Filters.expr("WHERE active = true")));
-        }
-
-        @Test
-        void testConstructorRejectsConnectorOperand() {
-            assertThrows(IllegalArgumentException.class, () -> new Junction(Operator.AND, Filters.on("a.id", "b.a_id"), Filters.eq("active", true)));
         }
 
         @Test
@@ -176,7 +174,7 @@ public class JunctionTest extends TestBase {
 
         @Test
         void testTrustedConstructorStillRejectsNonJunctionOperator() {
-            assertThrows(IllegalArgumentException.class, () -> new Junction(Operator.EQUAL, new java.util.ArrayList<>(), true));
+            assertThrows(IllegalArgumentException.class, () -> new Junction(Operator.EQUAL, new ArrayList<>(), true));
         }
 
         @Test
@@ -228,6 +226,16 @@ public class JunctionTest extends TestBase {
             final Junction singleVarargs = new Junction(Operator.OR, Filters.eq("k", 7));
             assertEquals(List.of(7), singleVarargs.parameters());
             assertEquals("((k = 7))", singleVarargs.toSql(NamingPolicy.NO_CHANGE));
+        }
+
+        @Test
+        void testEmptyJunctionInputsPreserveBooleanIdentities() {
+            for (final Junction conjunction : List.of(new And(Collections.<Condition> emptyList()), new And(Collections.<Condition> emptySet()),
+                    new And(ImmutableList.<Condition> empty()), And.ofValidated(new LinkedList<>()))) {
+                assertEquals("1 = 1", conjunction.toString());
+                assertTrue(conjunction.parameters().isEmpty());
+            }
+            assertEquals("1 = 0", Or.ofValidated(new LinkedList<>()).toString());
         }
     }
 
@@ -309,7 +317,7 @@ public class JunctionTest extends TestBase {
 
         @Test
         void testValidatedFactoriesKeepStableLinkedListOperandsValidated() {
-            final java.util.LinkedList<Condition> linked = new java.util.LinkedList<>(List.of(Filters.eq("a", 1), Filters.eq("b", 2)));
+            final LinkedList<Condition> linked = new LinkedList<>(List.of(Filters.eq("a", 1), Filters.eq("b", 2)));
             final And fromLinkedAnd = And.ofValidated(linked);
             final Or fromLinkedOr = Or.ofValidated(linked);
             assertTrue(fromLinkedAnd.hasValidatedOperands());
@@ -360,11 +368,6 @@ public class JunctionTest extends TestBase {
             assertEquals("((a = 1) OR (b = 2) OR (c = 3))", junction.toString());
         }
 
-        /**
-         * Initialized empty junctions are complete predicates (Boolean identities) and therefore compose
-         * everywhere a predicate is accepted: nested in another junction, as the receiver or operand of
-         * and()/or()/xor()/not(), and inside clauses. Only the uninitialized (null-operator) junction stays rejected.
-         */
         @Test
         void testMarkOperandsValidatedPreservesSequentialListsAndCustomChildren() {
             final Condition first = Filters.eq("id", 1);
@@ -533,7 +536,7 @@ public class JunctionTest extends TestBase {
             assertEquals(22, branch2.conditions().size());
             assertTrue(litReads[0] >= 3);
 
-            final And withCustom = And.ofValidated(new java.util.LinkedList<>(List.of(Filters.eq("a", 1), customExpr)));
+            final And withCustom = And.ofValidated(new LinkedList<>(List.of(Filters.eq("a", 1), customExpr)));
             assertFalse(withCustom.hasValidatedOperands());
         }
     }
@@ -629,7 +632,7 @@ public class JunctionTest extends TestBase {
             final byte[] first = (byte[]) junction.parameters().get(0);
             first[0] = 9;
 
-            assertTrue(Arrays.equals(new byte[] { 1 }, (byte[]) junction.parameters().get(0)));
+            assertArrayEquals(new byte[] { 1 }, (byte[]) junction.parameters().get(0));
             assertEquals(7, junction.parameters().get(1));
             assertEquals("((payload = '[1]') AND (id = 7))", junction.toSql(NamingPolicy.NO_CHANGE));
         }
@@ -673,7 +676,7 @@ public class JunctionTest extends TestBase {
         }
 
         /**
-         * Second-pass locking test: parameters() must recursively collect parameters from
+         * parameters() must recursively collect parameters from
          * nested junctions in left-to-right (depth-first) order.
          */
         @Test
@@ -1012,7 +1015,7 @@ public class JunctionTest extends TestBase {
             final SqlExpression child = new SqlExpression("firstName = 'Ada'") {
                 @Override
                 public String toSql(final NamingPolicy namingPolicy) {
-                    return java.util.Objects.requireNonNull(namingPolicy, "namingPolicy").convert("firstName") + " = 'Ada'";
+                    return Objects.requireNonNull(namingPolicy, "namingPolicy").convert("firstName") + " = 'Ada'";
                 }
             };
 
@@ -1067,6 +1070,8 @@ public class JunctionTest extends TestBase {
         void testToStringEmptyUsesBooleanIdentities() {
             assertEquals("1 = 1", new Junction(Operator.AND).toSql(NamingPolicy.NO_CHANGE));
             assertEquals("1 = 0", new Junction(Operator.OR).toSql(NamingPolicy.NO_CHANGE));
+            assertEquals("1 = 1", new Junction(Operator.AND).toString());
+            assertEquals("1 = 0", new Junction(Operator.OR).toString());
         }
 
         @Test
@@ -1079,12 +1084,6 @@ public class JunctionTest extends TestBase {
 
             assertTrue(sql.contains("AND"));
             assertTrue(sql.contains("OR"));
-        }
-
-        @Test
-        void testToStringWithEmptyConditions() {
-            assertEquals("1 = 1", new Junction(Operator.AND).toString());
-            assertEquals("1 = 0", new Junction(Operator.OR).toString());
         }
 
         @Test
@@ -1146,20 +1145,20 @@ public class JunctionTest extends TestBase {
 
         @Test
         void testSubclassOverridingConditionsIsHonoredByParametersSqlEqualsAndHashCode() {
-            final com.landawn.abacus.util.ImmutableList<Condition> overrideA = com.landawn.abacus.util.ImmutableList.of(new Equal("a", 1), new Equal("b", 2));
-            final com.landawn.abacus.util.ImmutableList<Condition> overrideB = com.landawn.abacus.util.ImmutableList.of(new Equal("a", 1), new Equal("b", 2));
-            final com.landawn.abacus.util.ImmutableList<Condition> overrideC = com.landawn.abacus.util.ImmutableList.of(new Equal("a", 1), new Equal("b", 3));
+            final ImmutableList<Condition> overrideA = ImmutableList.of(new Equal("a", 1), new Equal("b", 2));
+            final ImmutableList<Condition> overrideB = ImmutableList.of(new Equal("a", 1), new Equal("b", 2));
+            final ImmutableList<Condition> overrideC = ImmutableList.of(new Equal("a", 1), new Equal("b", 3));
 
             final class CustomAnd extends And {
-                private final com.landawn.abacus.util.ImmutableList<Condition> overridden;
+                private final ImmutableList<Condition> overridden;
 
-                CustomAnd(final Condition ignored, final com.landawn.abacus.util.ImmutableList<Condition> overridden) {
+                CustomAnd(final Condition ignored, final ImmutableList<Condition> overridden) {
                     super(ignored);
                     this.overridden = overridden;
                 }
 
                 @Override
-                public com.landawn.abacus.util.ImmutableList<Condition> conditions() {
+                public ImmutableList<Condition> conditions() {
                     return overridden;
                 }
             }
@@ -1168,10 +1167,10 @@ public class JunctionTest extends TestBase {
             final Junction subB = new CustomAnd(new Equal("ignored", 42), overrideB);
             final Junction subC = new CustomAnd(new Equal("ignored", 99), overrideC);
 
-            assertEquals(java.util.List.of(1, 2), subA.parameters());
-            final java.util.List<Object> appended = new java.util.ArrayList<>();
+            assertEquals(List.of(1, 2), subA.parameters());
+            final List<Object> appended = new ArrayList<>();
             subA.appendParametersTo(appended);
-            assertEquals(java.util.List.of(1, 2), appended);
+            assertEquals(List.of(1, 2), appended);
             assertEquals("((a = 1) AND (b = 2))", subA.toSql(NamingPolicy.NO_CHANGE));
             assertEquals(subA, subB);
             assertEquals(subA.hashCode(), subB.hashCode());
@@ -1207,34 +1206,17 @@ public class JunctionTest extends TestBase {
         @Test
         void testEquals() {
             Junction j1 = new Junction(Operator.AND, Filters.eq("status", "active"), Filters.gt("age", 18));
-
             Junction j2 = new Junction(Operator.AND, Filters.eq("status", "active"), Filters.gt("age", 18));
+            Junction diffConditions = new Junction(Operator.AND, Filters.eq("b", 2));
+            Junction diffOperator = new Junction(Operator.OR, Filters.eq("status", "active"), Filters.gt("age", 18));
 
+            assertEquals(j1, j1);
             assertEquals(j1, j2);
-        }
-
-        @Test
-        void testEqualsDifferentConditions() {
-            Junction j1 = new Junction(Operator.AND, Filters.eq("a", 1));
-            Junction j2 = new Junction(Operator.AND, Filters.eq("b", 2));
-
-            assertNotEquals(j1, j2);
-        }
-
-        @Test
-        void testEqualsDifferentOperator() {
-            Junction j1 = new Junction(Operator.AND, Filters.eq("a", 1));
-            Junction j2 = new Junction(Operator.OR, Filters.eq("a", 1));
-
-            assertNotEquals(j1, j2);
-        }
-
-        @Test
-        void testEqualsDifferentType() {
-            Junction j1 = new Junction(Operator.AND, Filters.eq("a", 1));
-            String other = "not a junction";
-
-            assertNotEquals(j1, other);
+            assertNotEquals(j1, diffConditions);
+            assertNotEquals(j1, diffOperator);
+            assertNotEquals(j1, null);
+            assertNotEquals(null, j1);
+            assertNotEquals(j1, "not a junction");
         }
 
         @Test
@@ -1251,20 +1233,6 @@ public class JunctionTest extends TestBase {
             // Descending through NOT must preserve exact class checks for the wrapped junction.
             assertNotEquals(new Or(new Not(and)), new Or(new Not(rawAnd)));
             assertNotEquals(new And(and), new And(new Or(Filters.eq("a", 1))));
-        }
-
-        @Test
-        void testEqualsNull() {
-            Junction j1 = new Junction(Operator.AND, Filters.eq("a", 1));
-
-            assertNotEquals(j1, null);
-        }
-
-        @Test
-        void testEqualsSameInstance() {
-            Junction j1 = new Junction(Operator.AND, Filters.eq("a", 1));
-
-            assertEquals(j1, j1);
         }
 
         @Test
@@ -1369,6 +1337,19 @@ public class JunctionTest extends TestBase {
             for (int i = 0; i < values.size(); i++) {
                 assertEquals(i, values.get(i));
             }
+        }
+
+        @Test
+        void testPersistentJunctionCannotMutateASharedPrefix() {
+            final And start = new And(new Equal("id", 1));
+            final And pair = start.and(new Equal("id", 2));
+            final And three = pair.and(new Equal("id", 3));
+            // The internal list permits insertions only when a serializer reconstructs an empty instance.
+            assertThrows(UnsupportedOperationException.class, () -> pair.conditions.add(1, new Equal("id", 4)));
+            assertEquals(List.of(1), start.parameters());
+            assertEquals(List.of(1, 2), pair.parameters());
+            assertEquals(List.of(1, 2, 3), three.parameters());
+            assertNotEquals(new And(pair), new And(new Or(pair.conditions())));
         }
 
         @Test

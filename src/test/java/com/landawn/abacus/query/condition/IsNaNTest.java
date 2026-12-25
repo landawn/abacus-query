@@ -6,7 +6,13 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.stream.Stream;
+
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import com.landawn.abacus.TestBase;
 import com.landawn.abacus.util.NamingPolicy;
@@ -14,56 +20,43 @@ import com.landawn.abacus.util.NamingPolicy;
 public class IsNaNTest extends TestBase {
 
     @Test
-    void testConstructor() {
-        IsNaN condition = new IsNaN("value");
-        assertNotNull(condition);
-        assertEquals("value", condition.propName());
+    void testNanConstant() {
+        assertNotNull(IsNaN.NAN);
+        assertTrue(IsNaN.NAN.toString().contains("NAN"));
     }
 
-    @Test
-    void testConstructor_WithDifferentPropertyNames() {
-        IsNaN cond1 = new IsNaN("temperature");
-        assertEquals("temperature", cond1.propName());
-
-        IsNaN cond2 = new IsNaN("calculation_result");
-        assertEquals("calculation_result", cond2.propName());
-    }
-
-    @Test
-    void testConstructorWithDifferentPropName() {
-        IsNaN condition = new IsNaN("temperature");
+    @ParameterizedTest(name = "[{index}] propName = {0}")
+    @ValueSource(strings = { "value", "temperature", "calculation_result" })
+    void testConstructor(final String propName) {
+        IsNaN condition = new IsNaN(propName);
 
         assertNotNull(condition);
-        assertEquals("temperature", condition.propName());
-        assertEquals(IsNaN.NAN, condition.propValue());
-    }
-
-    @Test
-    void testConstructorWithPropName() {
-        IsNaN condition = new IsNaN("calculation_result");
-
-        assertNotNull(condition);
-        assertEquals("calculation_result", condition.propName());
+        assertEquals(propName, condition.propName());
         assertEquals(Operator.IS, condition.operator());
         assertEquals(IsNaN.NAN, condition.propValue());
     }
 
     @Test
-    void testGetOperator() {
+    void testOperator() {
         IsNaN condition = new IsNaN("value");
         assertEquals(Operator.IS, condition.operator());
     }
 
     @Test
-    void testParameters() {
-        IsNaN condition = new IsNaN("value");
-        assertTrue(condition.parameters().isEmpty());
-    }
-
-    @Test
-    void testGetPropertyName() {
+    void testPropName() {
         IsNaN condition = new IsNaN("score");
         assertEquals("score", condition.propName());
+    }
+
+    @Test
+    void testSharedNanConstantAcrossInstances() {
+        IsNaN condition1 = new IsNaN("calc1");
+        IsNaN condition2 = new IsNaN("calc2");
+
+        // Both should share the same NAN constant
+        assertSame(condition1.propValue(), condition2.propValue());
+        assertEquals(IsNaN.NAN, condition1.propValue());
+        assertEquals(IsNaN.NAN, condition2.propValue());
     }
 
     @Test
@@ -77,91 +70,40 @@ public class IsNaNTest extends TestBase {
     }
 
     @Test
-    void testMultipleInstances() {
-        IsNaN condition1 = new IsNaN("calc1");
-        IsNaN condition2 = new IsNaN("calc2");
-
-        // Both should share the same NAN constant
-        assertSame(condition1.propValue(), condition2.propValue());
-        assertEquals(IsNaN.NAN, condition1.propValue());
-        assertEquals(IsNaN.NAN, condition2.propValue());
+    void testParameters() {
+        IsNaN condition = new IsNaN("value");
+        assertTrue(condition.parameters().isEmpty());
     }
 
-    @Test
-    void testNANConstant() {
-        assertNotNull(IsNaN.NAN);
-        // Verify it's an SqlExpression
-        assertTrue(IsNaN.NAN.toString().contains("NAN"));
+    @ParameterizedTest(name = "[{index}] {0} ({1}) -> {2}")
+    @MethodSource("toSqlCases")
+    void testToSqlWithNamingPolicy(final String propName, final NamingPolicy policy, final String expectedSql) {
+        IsNaN condition = new IsNaN(propName);
+        assertEquals(expectedSql, condition.toSql(policy));
     }
 
     @Test
     void testToString() {
         IsNaN condition = new IsNaN("calculation_result");
-        String result = condition.toString();
-
-        assertTrue(result.contains("calculation_result"));
-        assertTrue(result.contains("IS"));
-        assertTrue(result.contains("NAN"));
+        assertEquals("calculation_result IS NAN", condition.toString());
     }
 
     @Test
-    void testToString_NoChange() {
-        IsNaN condition = new IsNaN("value");
-        String result = condition.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(result.contains("value"));
-        assertTrue(result.contains("IS NAN") || result.contains("IS") && result.contains("NAN"));
-    }
-
-    @Test
-    void testToString_ScreamingSnakeCase() {
-        IsNaN condition = new IsNaN("myValue");
-        String result = condition.toSql(NamingPolicy.SCREAMING_SNAKE_CASE);
-        assertTrue(result.contains("MY_VALUE"));
-    }
-
-    @Test
-    void testToString_SnakeCase() {
-        IsNaN condition = new IsNaN("myValue");
-        String result = condition.toSql(NamingPolicy.SNAKE_CASE);
-        assertTrue(result.contains("my_value"));
-    }
-
-    @Test
-    void testToStringWithNamingPolicy() {
-        IsNaN condition = new IsNaN("computedValue");
-        String result = condition.toSql(NamingPolicy.SCREAMING_SNAKE_CASE);
-
-        assertTrue(result.contains("COMPUTED_VALUE"));
-        assertTrue(result.contains("IS"));
-        assertTrue(result.contains("NAN"));
-    }
-
-    @Test
-    void testUsageExample_CheckTemperature() {
+    void testUsageExampleCheckTemperature() {
         IsNaN tempCheck = new IsNaN("temperature");
         assertEquals("temperature", tempCheck.propName());
-        String sql = tempCheck.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(sql.contains("temperature"));
+        assertEquals("temperature IS NAN", tempCheck.toSql(NamingPolicy.NO_CHANGE));
     }
 
     @Test
-    void testUsageExample_CombinedValidation() {
-        IsNaN nanCheck = new IsNaN("score");
-        IsNull nullCheck = new IsNull("score");
-        Condition combined = nanCheck.or(nullCheck);
-        assertNotNull(combined);
-        assertTrue(combined instanceof Junction);
-    }
-
-    @Test
-    void testUsageExample_FindCalculationErrors() {
+    void testUsageExampleFindCalculationErrors() {
         IsNaN calcError = new IsNaN("computed_value");
         assertNotNull(calcError);
         assertEquals("computed_value", calcError.propName());
     }
 
     @Test
-    void testUsageExample_ValidateSensorReadings() {
+    void testUsageExampleValidateSensorReadings() {
         IsNaN sensorError = new IsNaN("pressure_reading");
         assertNotNull(sensorError);
         assertTrue(sensorError.parameters().isEmpty());
@@ -175,7 +117,7 @@ public class IsNaNTest extends TestBase {
     }
 
     @Test
-    void testHashCode_DifferentProperties() {
+    void testHashCodeDifferentProperties() {
         IsNaN cond1 = new IsNaN("value1");
         IsNaN cond2 = new IsNaN("value2");
         assertNotEquals(cond1.hashCode(), cond2.hashCode());
@@ -192,38 +134,6 @@ public class IsNaNTest extends TestBase {
         assertNotEquals(condition1, condition3);
         assertNotEquals(condition1, null);
         assertNotEquals(condition1, "string");
-    }
-
-    @Test
-    void testEquals_DifferentClass() {
-        IsNaN condition = new IsNaN("value");
-        assertNotEquals(condition, "string");
-    }
-
-    @Test
-    void testEquals_DifferentPropertyNames() {
-        IsNaN cond1 = new IsNaN("value1");
-        IsNaN cond2 = new IsNaN("value2");
-        assertNotEquals(cond1, cond2);
-    }
-
-    @Test
-    void testEquals_EqualObjects() {
-        IsNaN cond1 = new IsNaN("value");
-        IsNaN cond2 = new IsNaN("value");
-        assertEquals(cond1, cond2);
-    }
-
-    @Test
-    void testEquals_Null() {
-        IsNaN condition = new IsNaN("value");
-        assertNotEquals(null, condition);
-    }
-
-    @Test
-    void testEquals_SameObject() {
-        IsNaN condition = new IsNaN("value");
-        assertEquals(condition, condition);
     }
 
     @Test
@@ -250,5 +160,20 @@ public class IsNaNTest extends TestBase {
         Condition result = condition.or(otherCondition);
         assertNotNull(result);
         assertTrue(result instanceof Junction);
+    }
+
+    @Test
+    void testUsageExampleCombinedValidation() {
+        IsNaN nanCheck = new IsNaN("score");
+        IsNull nullCheck = new IsNull("score");
+        Condition combined = nanCheck.or(nullCheck);
+        assertNotNull(combined);
+        assertTrue(combined instanceof Junction);
+    }
+
+    private static Stream<Arguments> toSqlCases() {
+        return Stream.of(Arguments.of("value", NamingPolicy.NO_CHANGE, "value IS NAN"), Arguments.of("myValue", NamingPolicy.SNAKE_CASE, "my_value IS NAN"),
+                Arguments.of("myValue", NamingPolicy.SCREAMING_SNAKE_CASE, "MY_VALUE IS NAN"),
+                Arguments.of("computedValue", NamingPolicy.SCREAMING_SNAKE_CASE, "COMPUTED_VALUE IS NAN"));
     }
 }

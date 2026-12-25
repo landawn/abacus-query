@@ -23,21 +23,6 @@ public class InnerJoinTest extends TestBase {
     private static final On ON_AB = Filters.on("a.id", "b.id");
 
     @Test
-    void testConstructor_Simple() {
-        InnerJoin join = new InnerJoin("orders", ON_AB);
-        assertNotNull(join);
-        assertEquals(Operator.INNER_JOIN, join.operator());
-    }
-
-    @Test
-    void testConstructor_WithCondition() {
-        InnerJoin join = new InnerJoin("orders o", new Equal("customers.id", "o.customer_id"));
-        assertNotNull(join);
-        assertNotNull(join.condition());
-        assertEquals(Operator.INNER_JOIN, join.operator());
-    }
-
-    @Test
     void testConstructorWithComplexCondition() {
         Condition condition = Filters.and(Filters.eq("orders.id", "oi.order_id"), Filters.gt("oi.quantity", 0), Filters.eq("oi.status", "active"));
         InnerJoin join = new InnerJoin("order_items oi", condition);
@@ -78,10 +63,10 @@ public class InnerJoinTest extends TestBase {
     }
 
     @Test
-    @SuppressWarnings("deprecation")
-    void testDeprecatedSingleArgConstructorAlwaysThrows() {
+    void testConstructorRejectsNullCondition() {
         final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new InnerJoin("orders", (Condition) null));
         assertTrue(ex.getMessage().contains("INNER JOIN requires a non-null ON/USING predicate"), ex.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> new InnerJoin(Arrays.asList("orders", "items"), null));
 
         // The advertised alternatives work.
         assertEquals("INNER JOIN orders ON a.id = b.id", new InnerJoin("orders", ON_AB).toSql(NamingPolicy.NO_CHANGE));
@@ -89,7 +74,6 @@ public class InnerJoinTest extends TestBase {
     }
 
     @Test
-    @SuppressWarnings("deprecation")
     void testEntityValidationPrecedesPredicateCheck() {
         // A null/blank entity is reported as such, not as a missing join predicate.
         final String entityMessage = "must not be null, empty, or blank";
@@ -102,7 +86,6 @@ public class InnerJoinTest extends TestBase {
         assertTrue(ex.getMessage().contains(entityMessage), ex.getMessage());
     }
 
-    @SuppressWarnings("deprecation")
     @Test
     void testUnterminatedBlockCommentInJoinEntityIsRejected() {
         // An open "/*" in the entity would comment out the ON predicate and everything rendered after the join.
@@ -116,21 +99,13 @@ public class InnerJoinTest extends TestBase {
     }
 
     @Test
-    void testConstructor_MultipleEntities() {
-        List<String> entities = Arrays.asList("orders o", "customers c");
-        InnerJoin join = new InnerJoin(entities, new Equal("o.customer_id", "c.id"));
-        assertNotNull(join);
-        assertEquals(2, join.joinEntities().size());
-        assertEquals(Operator.INNER_JOIN, join.operator());
-    }
-
-    @Test
     void testConstructorWithMultipleEntities() {
         List<String> entities = Arrays.asList("orders o", "customers c");
         Condition condition = Filters.eq("o.customer_id", "c.id");
         InnerJoin join = new InnerJoin(entities, condition);
 
         assertNotNull(join);
+        assertEquals(Operator.INNER_JOIN, join.operator());
         assertEquals(2, join.joinEntities().size());
         assertTrue(join.joinEntities().containsAll(entities));
         assertEquals(condition, join.condition());
@@ -152,16 +127,6 @@ public class InnerJoinTest extends TestBase {
         InnerJoin join = new InnerJoin("table_b b", condition);
         Condition retrieved = join.condition();
         assertEquals(condition, retrieved);
-    }
-
-    @Test
-    @SuppressWarnings("deprecation")
-    void testGetCondition_Null() {
-        // An INNER JOIN can no longer be condition-less: the single-argument form always throws.
-        final IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new InnerJoin("orders", (Condition) null));
-        assertTrue(ex.getMessage().contains("INNER JOIN requires a non-null ON/USING predicate"), ex.getMessage());
-        assertThrows(IllegalArgumentException.class, () -> new InnerJoin("orders", null));
-        assertThrows(IllegalArgumentException.class, () -> new InnerJoin(Arrays.asList("orders", "items"), null));
     }
 
     @Test
@@ -190,16 +155,6 @@ public class InnerJoinTest extends TestBase {
         List<Object> params = join.parameters();
         assertEquals(1, params.size());
         assertEquals("active", params.get(0));
-    }
-
-    @Test
-    void testParametersNoCondition() {
-        // No bound parameters when the predicate compares columns only.
-        InnerJoin join = new InnerJoin("products", ON_AB);
-        List<Object> params = join.parameters();
-
-        assertNotNull(params);
-        assertTrue(params.isEmpty());
     }
 
     @Test
@@ -249,22 +204,7 @@ public class InnerJoinTest extends TestBase {
 
         assertTrue(result.contains("INNER JOIN"));
         assertTrue(result.contains("products"));
-    }
-
-    @Test
-    void testToString_Simple() {
-        InnerJoin join = new InnerJoin("orders", ON_AB);
-        String result = join.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(result.contains("INNER JOIN"));
-        assertTrue(result.contains("orders"));
-    }
-
-    @Test
-    void testToString_WithCondition() {
-        InnerJoin join = new InnerJoin("orders o", new Equal("c.id", "o.customer_id"));
-        String result = join.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(result.contains("INNER JOIN"));
-        assertTrue(result.contains("orders o"));
+        assertEquals(result, join.toSql(NamingPolicy.NO_CHANGE));
     }
 
     @Test
@@ -335,31 +275,5 @@ public class InnerJoinTest extends TestBase {
         assertNotEquals(join1, join4);
         assertNotEquals(join1, null);
         assertNotEquals(join1, "string");
-    }
-
-    @Test
-    void testEquals_DifferentEntities() {
-        InnerJoin join1 = new InnerJoin("orders", ON_AB);
-        InnerJoin join2 = new InnerJoin("products", ON_AB);
-        assertNotEquals(join1, join2);
-    }
-
-    @Test
-    void testEquals_EqualObjects() {
-        InnerJoin join1 = new InnerJoin("orders o", new Equal("a", "b"));
-        InnerJoin join2 = new InnerJoin("orders o", new Equal("a", "b"));
-        assertEquals(join1, join2);
-    }
-
-    @Test
-    void testEquals_Null() {
-        InnerJoin join = new InnerJoin("orders", ON_AB);
-        assertNotEquals(null, join);
-    }
-
-    @Test
-    void testEquals_SameObject() {
-        InnerJoin join = new InnerJoin("orders", ON_AB);
-        assertEquals(join, join);
     }
 }

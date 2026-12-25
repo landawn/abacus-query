@@ -8,23 +8,33 @@ import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
 import java.util.AbstractCollection;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Date;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
-import java.util.Set;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import com.landawn.abacus.TestBase;
 import com.landawn.abacus.query.Filters;
@@ -44,48 +54,21 @@ public class NamedPropertyTest extends TestBase {
             assertEquals("testProperty", prop.toString());
         }
 
-        @Test
-        void testConstructorAndFactoryRejectBlankPropertyName() {
-            assertThrows(IllegalArgumentException.class, () -> new NamedProperty("   "));
-            assertThrows(IllegalArgumentException.class, () -> NamedProperty.of("   "));
-        }
-
-        @Test
-        void testConstructorWithCamelCase() {
-            NamedProperty np = new NamedProperty("firstName");
-
-            assertEquals("firstName", np.propName());
-        }
-
-        @Test
-        void testConstructorWithEmptyString() {
-            assertThrows(IllegalArgumentException.class, () -> {
-                new NamedProperty("");
-            });
-        }
-
-        @Test
-        void testConstructorWithNullThrowsIAE() {
-            // Constructor rejects null with IllegalArgumentException, consistent with of(null) and the
-            // rest of the name-validation surface (previously threw NullPointerException).
-            assertThrows(IllegalArgumentException.class, () -> {
-                new NamedProperty(null);
-            });
-        }
-
-        @Test
-        void testConstructorWithPropertyName() {
-            NamedProperty np = new NamedProperty("age");
+        @ParameterizedTest(name = "[{index}] valid property name \"{0}\"")
+        @ValueSource(strings = { "age", "firstName", "first_name" })
+        void testConstructorStoresPropertyName(final String propertyName) {
+            NamedProperty np = new NamedProperty(propertyName);
 
             assertNotNull(np);
-            assertEquals("age", np.propName());
+            assertEquals(propertyName, np.propName());
         }
 
-        @Test
-        void testConstructorWithUnderscore() {
-            NamedProperty np = new NamedProperty("first_name");
-
-            assertEquals("first_name", np.propName());
+        @ParameterizedTest(name = "[{index}] invalid property name {0}")
+        @NullSource
+        @ValueSource(strings = { "", "   " })
+        void testConstructorAndFactoryRejectMissingOrBlankPropertyName(final String propertyName) {
+            assertThrows(IllegalArgumentException.class, () -> new NamedProperty(propertyName));
+            assertThrows(IllegalArgumentException.class, () -> NamedProperty.of(propertyName));
         }
     }
 
@@ -118,8 +101,8 @@ public class NamedPropertyTest extends TestBase {
             assertEquals(np1, np2);
             assertEquals(np1.hashCode(), np2.hashCode());
 
-            for (final java.lang.reflect.Field field : NamedProperty.class.getDeclaredFields()) {
-                assertFalse(java.lang.reflect.Modifier.isStatic(field.getModifiers()) && java.util.Map.class.isAssignableFrom(field.getType()),
+            for (final Field field : NamedProperty.class.getDeclaredFields()) {
+                assertFalse(Modifier.isStatic(field.getModifiers()) && Map.class.isAssignableFrom(field.getType()),
                         "NamedProperty must not retain names in a static map: " + field);
             }
         }
@@ -137,7 +120,7 @@ public class NamedPropertyTest extends TestBase {
 
             final ExecutorService executor = Executors.newFixedThreadPool(threadCount);
             final CyclicBarrier start = new CyclicBarrier(threadCount);
-            final List<Future<NamedProperty[]>> futures = new java.util.ArrayList<>(threadCount);
+            final List<Future<NamedProperty[]>> futures = new ArrayList<>(threadCount);
 
             try {
                 for (int i = 0; i < threadCount; i++) {
@@ -178,20 +161,6 @@ public class NamedPropertyTest extends TestBase {
             NamedProperty np = NamedProperty.of("user.address.city");
 
             assertEquals("user.address.city", np.propName());
-        }
-
-        @Test
-        void testOfMethodWithEmptyStringThrowsException() {
-            assertThrows(IllegalArgumentException.class, () -> {
-                NamedProperty.of("");
-            });
-        }
-
-        @Test
-        void testOfMethodWithNullThrowsException() {
-            assertThrows(IllegalArgumentException.class, () -> {
-                NamedProperty.of(null);
-            });
         }
 
         @Test
@@ -541,11 +510,11 @@ public class NamedPropertyTest extends TestBase {
 
         @Test
         void testEqualsAnyWithNullAndMutableElementsDefensivelyCopiesViaTrustedOr() {
-            final java.util.Date mutableDate = new java.util.Date(1_700_000_000_000L);
+            final Date mutableDate = new Date(1_700_000_000_000L);
             final Condition cond = NamedProperty.of("createdAt").equalsAny(Arrays.asList(mutableDate, null));
             assertTrue(cond instanceof Or);
             mutableDate.setTime(0L);
-            assertEquals(List.of(new java.util.Date(1_700_000_000_000L)), cond.parameters());
+            assertEquals(List.of(new Date(1_700_000_000_000L)), cond.parameters());
         }
 
         @Test
@@ -632,11 +601,11 @@ public class NamedPropertyTest extends TestBase {
         @Test
         void testEqualsAnyValidatesOperandsAndSnapshotsMutableValues() {
             final NamedProperty age = NamedProperty.of("age");
-            final java.util.Date d = new java.util.Date(1000L);
+            final Date d = new Date(1000L);
             final Or singleMutable = age.equalsAny(d);
             d.setTime(9999L);
             assertTrue(singleMutable.hasValidatedOperands());
-            assertEquals(1000L, ((java.util.Date) singleMutable.parameters().get(0)).getTime());
+            assertEquals(1000L, ((Date) singleMutable.parameters().get(0)).getTime());
             assertTrue(age.equalsAny(new int[] { 1, 2, 3 }).hasValidatedOperands());
             assertTrue(age.equalsAny(new long[] { 1L, 2L }).hasValidatedOperands());
             assertTrue(age.equalsAny(List.of(1, 2)).hasValidatedOperands());
@@ -654,80 +623,28 @@ public class NamedPropertyTest extends TestBase {
 
     @Nested
     class OrderingComparisons {
-        @Test
-        void testGreaterThan() {
-            final NamedProperty property = NamedProperty.of("age");
-            final GreaterThan condition = property.greaterThan(18);
-
-            assertEquals("age", condition.propName());
-            assertEquals(Integer.valueOf(18), condition.propValue());
+        @ParameterizedTest(name = "{0}")
+        @MethodSource("orderingComparisonCases")
+        void testOrderingComparisons(final String description, final Binary condition, final Class<?> expectedType, final String expectedProp,
+                final Operator expectedOperator, final Object expectedValue) {
+            assertNotNull(condition);
+            assertEquals(expectedType, condition.getClass());
+            assertEquals(expectedProp, condition.propName());
+            assertEquals(expectedOperator, condition.operator());
+            assertEquals(expectedValue, condition.propValue());
         }
 
-        @Test
-        void testGt() {
-            NamedProperty np = NamedProperty.of("age");
-            GreaterThan gt = np.gt(18);
-
-            assertNotNull(gt);
-            assertEquals("age", gt.propName());
-            assertEquals(18, (Integer) gt.propValue());
-        }
-
-        @Test
-        void testGreaterThanOrEqual() {
-            final NamedProperty property = NamedProperty.of("score");
-            final GreaterThanOrEqual condition = property.greaterThanOrEqual(60);
-
-            assertEquals("score", condition.propName());
-            assertEquals(Integer.valueOf(60), condition.propValue());
-        }
-
-        @Test
-        void testGe() {
-            NamedProperty np = NamedProperty.of("score");
-            GreaterThanOrEqual ge = np.ge(60);
-
-            assertNotNull(ge);
-            assertEquals("score", ge.propName());
-            assertEquals(60, (Integer) ge.propValue());
-        }
-
-        @Test
-        void testLessThan() {
-            final NamedProperty property = NamedProperty.of("price");
-            final LessThan condition = property.lessThan(100);
-
-            assertEquals("price", condition.propName());
-            assertEquals(Integer.valueOf(100), condition.propValue());
-        }
-
-        @Test
-        void testLt() {
-            NamedProperty np = NamedProperty.of("price");
-            LessThan lt = np.lt(100);
-
-            assertNotNull(lt);
-            assertEquals("price", lt.propName());
-            assertEquals(100, (Integer) lt.propValue());
-        }
-
-        @Test
-        void testLessThanOrEqual() {
-            final NamedProperty property = NamedProperty.of("quantity");
-            final LessThanOrEqual condition = property.lessThanOrEqual(10);
-
-            assertEquals("quantity", condition.propName());
-            assertEquals(Integer.valueOf(10), condition.propValue());
-        }
-
-        @Test
-        void testLe() {
-            NamedProperty np = NamedProperty.of("quantity");
-            LessThanOrEqual le = np.le(10);
-
-            assertNotNull(le);
-            assertEquals("quantity", le.propName());
-            assertEquals(10, (Integer) le.propValue());
+        static Stream<Arguments> orderingComparisonCases() {
+            return Stream.of(Arguments.of("greaterThan", NamedProperty.of("age").greaterThan(18), GreaterThan.class, "age", Operator.GREATER_THAN, 18),
+                    Arguments.of("gt", NamedProperty.of("age").gt(18), GreaterThan.class, "age", Operator.GREATER_THAN, 18),
+                    Arguments.of("greaterThanOrEqual", NamedProperty.of("score").greaterThanOrEqual(60), GreaterThanOrEqual.class, "score",
+                            Operator.GREATER_THAN_OR_EQUAL, 60),
+                    Arguments.of("ge", NamedProperty.of("score").ge(60), GreaterThanOrEqual.class, "score", Operator.GREATER_THAN_OR_EQUAL, 60),
+                    Arguments.of("lessThan", NamedProperty.of("price").lessThan(100), LessThan.class, "price", Operator.LESS_THAN, 100),
+                    Arguments.of("lt", NamedProperty.of("price").lt(100), LessThan.class, "price", Operator.LESS_THAN, 100),
+                    Arguments.of("lessThanOrEqual", NamedProperty.of("quantity").lessThanOrEqual(10), LessThanOrEqual.class, "quantity",
+                            Operator.LESS_THAN_OR_EQUAL, 10),
+                    Arguments.of("le", NamedProperty.of("quantity").le(10), LessThanOrEqual.class, "quantity", Operator.LESS_THAN_OR_EQUAL, 10));
         }
 
         @Test
@@ -806,17 +723,6 @@ public class NamedPropertyTest extends TestBase {
         }
 
         @Test
-        void testNullChecks() {
-            NamedProperty field = NamedProperty.of("optionalField");
-
-            IsNull isNull = field.isNull();
-            IsNotNull isNotNull = field.isNotNull();
-
-            assertNotNull(isNull);
-            assertNotNull(isNotNull);
-        }
-
-        @Test
         void testNullEmptySymmetry() {
             assertEquals(Filters.isNullOrEmpty("name"), NamedProperty.of("name").isNullOrEmpty());
             assertEquals(Filters.isNotNullAndNotEmpty("name"), NamedProperty.of("name").isNotNullAndNotEmpty());
@@ -825,10 +731,10 @@ public class NamedPropertyTest extends TestBase {
         @Test
         void testIsAndIsNotRenderBooleansAndNullAsKeywords() {
             final NamedProperty flag = NamedProperty.of("active");
-            assertEquals("active IS TRUE", flag.isTrue().toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
-            assertEquals("active IS FALSE", flag.isFalse().toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
-            assertEquals("active IS NULL", flag.is(null).toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
-            assertEquals("active IS NOT NULL", flag.isNot(null).toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
+            assertEquals("active IS TRUE", flag.isTrue().toSql(NamingPolicy.NO_CHANGE));
+            assertEquals("active IS FALSE", flag.isFalse().toSql(NamingPolicy.NO_CHANGE));
+            assertEquals("active IS NULL", flag.is(null).toSql(NamingPolicy.NO_CHANGE));
+            assertEquals("active IS NOT NULL", flag.isNot(null).toSql(NamingPolicy.NO_CHANGE));
         }
 
         @Test
@@ -913,8 +819,8 @@ public class NamedPropertyTest extends TestBase {
         @Test
         void testIsNullOrZeroAndIsNotNullAndNotZeroRenderAlternativePredicates() {
             final NamedProperty score = NamedProperty.of("score");
-            assertEquals("((score IS NULL) OR (score = 0))", score.isNullOrZero().toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
-            assertEquals("((score IS NOT NULL) AND (score != 0))", score.isNotNullAndNotZero().toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
+            assertEquals("((score IS NULL) OR (score = 0))", score.isNullOrZero().toSql(NamingPolicy.NO_CHANGE));
+            assertEquals("((score IS NOT NULL) AND (score != 0))", score.isNotNullAndNotZero().toSql(NamingPolicy.NO_CHANGE));
         }
 
         @Test
@@ -954,15 +860,6 @@ public class NamedPropertyTest extends TestBase {
         }
 
         @Test
-        void testBetweenRangeOrderPreserved() {
-            // NamedProperty.between(min, max) must forward min and max in that order.
-            NamedProperty p = NamedProperty.of("age");
-            Between b = p.between(18, 65);
-            assertEquals(Integer.valueOf(18), b.minValue());
-            assertEquals(Integer.valueOf(65), b.maxValue());
-        }
-
-        @Test
         void testBetweenWithStrings() {
             NamedProperty code = NamedProperty.of("code");
 
@@ -987,10 +884,10 @@ public class NamedPropertyTest extends TestBase {
         @Test
         void testRangeHelpersPreserveOpenAndClosedBounds() {
             final NamedProperty score = NamedProperty.of("score");
-            assertEquals("((score > 1) AND (score < 10))", score.gtAndLt(1, 10).toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
-            assertEquals("((score >= 1) AND (score < 10))", score.geAndLt(1, 10).toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
-            assertEquals("((score >= 1) AND (score <= 10))", score.geAndLe(1, 10).toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
-            assertEquals("((score > 1) AND (score <= 10))", score.gtAndLe(1, 10).toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
+            assertEquals("((score > 1) AND (score < 10))", score.gtAndLt(1, 10).toSql(NamingPolicy.NO_CHANGE));
+            assertEquals("((score >= 1) AND (score < 10))", score.geAndLt(1, 10).toSql(NamingPolicy.NO_CHANGE));
+            assertEquals("((score >= 1) AND (score <= 10))", score.geAndLe(1, 10).toSql(NamingPolicy.NO_CHANGE));
+            assertEquals("((score > 1) AND (score <= 10))", score.gtAndLe(1, 10).toSql(NamingPolicy.NO_CHANGE));
         }
 
         @Test
@@ -1071,7 +968,6 @@ public class NamedPropertyTest extends TestBase {
             assertEquals("John%", like.propValue());
         }
 
-        // Removed: testBtDeprecatedMethod() - bt() method has been removed. Use between() instead.
         @Test
         void testLikePatterns() {
             NamedProperty name = NamedProperty.of("name");
@@ -1102,9 +998,8 @@ public class NamedPropertyTest extends TestBase {
         void testLikeAndNotLikeRenderExpressionPatternsWithoutQuoting() {
             final NamedProperty name = NamedProperty.of("name");
 
-            assertEquals("name LIKE CONCAT(?, '%')", name.like(SqlExpression.of("CONCAT(?, '%')")).toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
-            assertEquals("name NOT LIKE CONCAT(?, '%')",
-                    name.notLike(SqlExpression.of("CONCAT(?, '%')")).toSql(com.landawn.abacus.util.NamingPolicy.NO_CHANGE));
+            assertEquals("name LIKE CONCAT(?, '%')", name.like(SqlExpression.of("CONCAT(?, '%')")).toSql(NamingPolicy.NO_CHANGE));
+            assertEquals("name NOT LIKE CONCAT(?, '%')", name.notLike(SqlExpression.of("CONCAT(?, '%')")).toSql(NamingPolicy.NO_CHANGE));
         }
 
         @Test
@@ -1147,67 +1042,26 @@ public class NamedPropertyTest extends TestBase {
 
             assertNotNull(notLike);
             assertEquals("email", notLike.propName());
-            // NotLike extends Binary which has getValue()
             assertEquals("%@temp.com", notLike.propValue());
         }
 
-        @Test
-        void testStartsWith() {
-            NamedProperty np = NamedProperty.of("code");
-            Like startsWith = np.startsWith("PRD");
-
-            assertNotNull(startsWith);
-            assertEquals("code", startsWith.propName());
-            assertTrue(startsWith.propValue().toString().endsWith("%"));
+        @ParameterizedTest(name = "{0}")
+        @MethodSource("wildcardPatternCases")
+        void testWildcardPatternHelpers(final String description, final Binary condition, final String expectedProp, final Operator expectedOperator,
+                final String expectedPattern) {
+            assertNotNull(condition);
+            assertEquals(expectedProp, condition.propName());
+            assertEquals(expectedOperator, condition.operator());
+            assertEquals(expectedPattern, condition.propValue());
         }
 
-        @Test
-        void testNotStartsWith() {
-            final NamedProperty property = NamedProperty.of("code");
-            final NotLike condition = property.notStartsWith("TMP");
-
-            assertEquals("code", condition.propName());
-            assertEquals("TMP%", condition.propValue());
-        }
-
-        @Test
-        void testEndsWith() {
-            NamedProperty np = NamedProperty.of("filename");
-            Like endsWith = np.endsWith(".pdf");
-
-            assertNotNull(endsWith);
-            assertEquals("filename", endsWith.propName());
-            assertTrue(endsWith.propValue().toString().startsWith("%"));
-        }
-
-        @Test
-        void testNotEndsWith() {
-            final NamedProperty property = NamedProperty.of("email");
-            final NotLike condition = property.notEndsWith("@temp.com");
-
-            assertEquals("email", condition.propName());
-            assertEquals("%@temp.com", condition.propValue());
-        }
-
-        @Test
-        void testContains() {
-            NamedProperty np = NamedProperty.of("description");
-            Like contains = np.contains("important");
-
-            assertNotNull(contains);
-            assertEquals("description", contains.propName());
-            String value = contains.propValue().toString();
-            assertTrue(value.startsWith("%"));
-            assertTrue(value.endsWith("%"));
-        }
-
-        @Test
-        void testNotContains() {
-            final NamedProperty property = NamedProperty.of("description");
-            final NotLike condition = property.notContains("draft");
-
-            assertEquals("description", condition.propName());
-            assertEquals("%draft%", condition.propValue());
+        static Stream<Arguments> wildcardPatternCases() {
+            return Stream.of(Arguments.of("startsWith", NamedProperty.of("code").startsWith("PRD"), "code", Operator.LIKE, "PRD%"),
+                    Arguments.of("notStartsWith", NamedProperty.of("code").notStartsWith("TMP"), "code", Operator.NOT_LIKE, "TMP%"),
+                    Arguments.of("endsWith", NamedProperty.of("filename").endsWith(".pdf"), "filename", Operator.LIKE, "%.pdf"),
+                    Arguments.of("notEndsWith", NamedProperty.of("email").notEndsWith("@temp.com"), "email", Operator.NOT_LIKE, "%@temp.com"),
+                    Arguments.of("contains", NamedProperty.of("description").contains("important"), "description", Operator.LIKE, "%important%"),
+                    Arguments.of("notContains", NamedProperty.of("description").notContains("draft"), "description", Operator.NOT_LIKE, "%draft%"));
         }
     }
 
@@ -1243,40 +1097,30 @@ public class NamedPropertyTest extends TestBase {
             assertThrows(IllegalArgumentException.class, () -> p.in(new float[0]));
         }
 
-        @Test
-        void testIn_DoubleArray() {
-            final NamedProperty property = NamedProperty.of("rate");
-            final In condition = property.in(new double[] { 1.5, 2.0, 2.5 });
-
+        @ParameterizedTest(name = "{0}")
+        @MethodSource("inOverloadCases")
+        void testInOverloads(final String description, final In condition, final String expectedProp, final int expectedSize) {
             assertNotNull(condition);
-            assertEquals("rate", condition.propName());
-            assertEquals(3, condition.values().size());
+            assertEquals(expectedProp, condition.propName());
+            assertEquals(expectedSize, condition.values().size());
+        }
+
+        static Stream<Arguments> inOverloadCases() {
+            return Stream.of(Arguments.of("double[] multiple", NamedProperty.of("rate").in(new double[] { 1.5, 2.0, 2.5 }), "rate", 3),
+                    Arguments.of("double[] single", NamedProperty.of("score").in(new double[] { 99.9 }), "score", 1),
+                    Arguments.of("long[] multiple", NamedProperty.of("user_id").in(new long[] { 1001L, 1002L, 1003L }), "user_id", 3),
+                    Arguments.of("long[] single", NamedProperty.of("id").in(new long[] { 42L }), "id", 1),
+                    Arguments.of("Set collection", NamedProperty.of("id").in(new HashSet<>(Arrays.asList(1, 2, 3, 4, 5))), "id", 5),
+                    Arguments.of("Object varargs single", NamedProperty.of("id").in(1), "id", 1),
+                    Arguments.of("Object varargs multiple", NamedProperty.of("status").in("active", "pending", "approved"), "status", 3));
         }
 
         @Test
-        void testIn_DoubleArray_SingleElement() {
-            final NamedProperty property = NamedProperty.of("score");
-            final In condition = property.in(new double[] { 99.9 });
+        void testInWithPrimitiveArray() {
+            NamedProperty prop = NamedProperty.of("id");
+            In condition = prop.in(new int[] { 1, 2, 3 });
 
-            assertEquals(1, condition.values().size());
-        }
-
-        @Test
-        void testIn_LongArray() {
-            final NamedProperty property = NamedProperty.of("user_id");
-            final In condition = property.in(new long[] { 1001L, 1002L, 1003L });
-
-            assertNotNull(condition);
-            assertEquals("user_id", condition.propName());
-            assertEquals(3, condition.values().size());
-        }
-
-        @Test
-        void testIn_LongArray_SingleElement() {
-            final NamedProperty property = NamedProperty.of("id");
-            final In condition = property.in(new long[] { 42L });
-
-            assertEquals(1, condition.values().size());
+            assertEquals(Arrays.asList(1, 2, 3), condition.parameters());
         }
 
         @Test
@@ -1313,57 +1157,7 @@ public class NamedPropertyTest extends TestBase {
             assertThrows(IllegalArgumentException.class, () -> p.in(new int[] {}));
             assertThrows(IllegalArgumentException.class, () -> p.in(new long[] {}));
             assertThrows(IllegalArgumentException.class, () -> p.in(new double[] {}));
-            assertThrows(IllegalArgumentException.class, () -> p.in(java.util.Collections.emptyList()));
-        }
-
-        @Test
-        void testInWithArray() {
-            NamedProperty prop = NamedProperty.of("status");
-            In condition = prop.in("active", "pending", "approved");
-
-            assertEquals("status", condition.propName());
-            assertEquals(3, condition.values().size());
-        }
-
-        @Test
-        void testInWithCollection() {
-            NamedProperty np = NamedProperty.of("id");
-            Set<Integer> ids = new HashSet<>(Arrays.asList(1, 2, 3, 4, 5));
-
-            In in = np.in(ids);
-
-            assertNotNull(in);
-            assertEquals("id", in.propName());
-            assertEquals(5, in.values().size());
-        }
-
-        @Test
-        void testInWithPrimitiveArray() {
-            NamedProperty prop = NamedProperty.of("id");
-            In condition = prop.in(new int[] { 1, 2, 3 });
-
-            assertEquals(Arrays.asList(1, 2, 3), condition.parameters());
-        }
-
-        @Test
-        void testInWithSingleValue() {
-            NamedProperty id = NamedProperty.of("id");
-
-            In in = id.in(1);
-
-            assertNotNull(in);
-            assertEquals("id", in.propName());
-            assertEquals(1, in.values().size());
-        }
-
-        @Test
-        void testInWithVarargs() {
-            NamedProperty np = NamedProperty.of("status");
-            In in = np.in("active", "pending", "approved");
-
-            assertNotNull(in);
-            assertEquals("status", in.propName());
-            assertEquals(3, in.values().size());
+            assertThrows(IllegalArgumentException.class, () -> p.in(Collections.emptyList()));
         }
 
         @Test
@@ -1396,76 +1190,23 @@ public class NamedPropertyTest extends TestBase {
             assertThrows(IllegalArgumentException.class, () -> p.notIn(new float[0]));
         }
 
-        @Test
-        void testNotIn_Collection() {
-            final NamedProperty property = NamedProperty.of("department");
-            final NotIn condition = property.notIn(java.util.Arrays.asList("Temp", "Archived"));
-
+        @ParameterizedTest(name = "{0}")
+        @MethodSource("notInOverloadCases")
+        void testNotInOverloads(final String description, final NotIn condition, final String expectedProp, final int expectedSize) {
             assertNotNull(condition);
-            assertEquals("department", condition.propName());
-            assertEquals(2, condition.values().size());
+            assertEquals(expectedProp, condition.propName());
+            assertEquals(expectedSize, condition.values().size());
         }
 
-        @Test
-        void testNotIn_Collection_SingleElement() {
-            final NamedProperty property = NamedProperty.of("type");
-            final NotIn condition = property.notIn(java.util.Collections.singletonList("invalid"));
-
-            assertEquals(1, condition.values().size());
-        }
-
-        @Test
-        void testNotIn_DoubleArray() {
-            final NamedProperty property = NamedProperty.of("rate");
-            final NotIn condition = property.notIn(new double[] { 0.0, -1.0 });
-
-            assertNotNull(condition);
-            assertEquals("rate", condition.propName());
-            assertEquals(2, condition.values().size());
-        }
-
-        @Test
-        void testNotIn_DoubleArray_SingleElement() {
-            final NamedProperty property = NamedProperty.of("score");
-            final NotIn condition = property.notIn(new double[] { 0.0 });
-
-            assertEquals(1, condition.values().size());
-        }
-
-        @Test
-        void testNotIn_LongArray() {
-            final NamedProperty property = NamedProperty.of("user_id");
-            final NotIn condition = property.notIn(new long[] { 999L, 1000L });
-
-            assertNotNull(condition);
-            assertEquals("user_id", condition.propName());
-            assertEquals(2, condition.values().size());
-        }
-
-        @Test
-        void testNotIn_LongArray_SingleElement() {
-            final NamedProperty property = NamedProperty.of("id");
-            final NotIn condition = property.notIn(new long[] { 42L });
-
-            assertEquals(1, condition.values().size());
-        }
-
-        @Test
-        void testNotIn_ObjectVarargs() {
-            final NamedProperty property = NamedProperty.of("status");
-            final NotIn condition = property.notIn("deleted", "archived");
-
-            assertNotNull(condition);
-            assertEquals("status", condition.propName());
-            assertEquals(2, condition.values().size());
-        }
-
-        @Test
-        void testNotIn_ObjectVarargs_SingleValue() {
-            final NamedProperty property = NamedProperty.of("type");
-            final NotIn condition = property.notIn("invalid");
-
-            assertEquals(1, condition.values().size());
+        static Stream<Arguments> notInOverloadCases() {
+            return Stream.of(Arguments.of("Collection multiple", NamedProperty.of("department").notIn(Arrays.asList("Temp", "Archived")), "department", 2),
+                    Arguments.of("Collection single", NamedProperty.of("type").notIn(Collections.singletonList("invalid")), "type", 1),
+                    Arguments.of("double[] multiple", NamedProperty.of("rate").notIn(new double[] { 0.0, -1.0 }), "rate", 2),
+                    Arguments.of("double[] single", NamedProperty.of("score").notIn(new double[] { 0.0 }), "score", 1),
+                    Arguments.of("long[] multiple", NamedProperty.of("user_id").notIn(new long[] { 999L, 1000L }), "user_id", 2),
+                    Arguments.of("long[] single", NamedProperty.of("id").notIn(new long[] { 42L }), "id", 1),
+                    Arguments.of("Object varargs multiple", NamedProperty.of("status").notIn("deleted", "archived"), "status", 2),
+                    Arguments.of("Object varargs single", NamedProperty.of("type").notIn("invalid"), "type", 1));
         }
 
         @Test
@@ -1517,37 +1258,14 @@ public class NamedPropertyTest extends TestBase {
         void testEquals() {
             NamedProperty np1 = NamedProperty.of("status");
             NamedProperty np2 = NamedProperty.of("status");
+            NamedProperty np3 = NamedProperty.of("age");
 
+            assertEquals(np1, np1);
             assertEquals(np1, np2);
-        }
-
-        @Test
-        void testEqualsDifferentProperty() {
-            NamedProperty np1 = NamedProperty.of("age");
-            NamedProperty np2 = NamedProperty.of("name");
-
-            assertNotEquals(np1, np2);
-        }
-
-        @Test
-        void testEqualsDifferentType() {
-            NamedProperty np = NamedProperty.of("test");
-
-            assertNotEquals(np, "not a named property");
-        }
-
-        @Test
-        void testEqualsNull() {
-            NamedProperty np = NamedProperty.of("test");
-
-            assertNotEquals(np, null);
-        }
-
-        @Test
-        void testEqualsSameInstance() {
-            NamedProperty np = NamedProperty.of("test");
-
-            assertEquals(np, np);
+            assertNotEquals(np1, np3);
+            assertNotEquals(np1, null);
+            assertNotEquals(null, np1);
+            assertNotEquals(np1, "not a named property");
         }
 
         @Test

@@ -8,9 +8,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Date;
 import java.util.List;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -36,6 +39,16 @@ public class GreaterThanTest extends TestBase {
     }
 
     @Test
+    void testConstructorRejectsNullValue() {
+        // A null RHS is rejected at construction: `x > NULL` can never be true under three-valued logic.
+        IllegalArgumentException directEx = assertThrows(IllegalArgumentException.class, () -> new GreaterThan("field", null));
+        assertEquals("propValue must not be null for >; use an IS NULL/IS NOT NULL condition instead", directEx.getMessage());
+
+        IllegalArgumentException factoryEx = assertThrows(IllegalArgumentException.class, () -> Filters.gt("value", null));
+        assertEquals("propValue must not be null for >; use an IS NULL/IS NOT NULL condition instead", factoryEx.getMessage());
+    }
+
+    @Test
     void testConstructorWithDifferentTypes() {
         // Test with Double
         GreaterThan gtDouble = Filters.gt("price", 99.99);
@@ -55,54 +68,34 @@ public class GreaterThanTest extends TestBase {
         assertEquals("M", gtString.propValue());
     }
 
-    @ParameterizedTest(name = "[{index}] invalid property name {0}")
-    @NullSource
-    @ValueSource(strings = "")
-    void testConstructorRejectsMissingPropertyNameWithTen(final String property) {
-        assertThrows(IllegalArgumentException.class, () -> new GreaterThan(property, 10));
-    }
-
     @Test
-    void testConstructorWithNull() {
-        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Filters.gt("value", null));
-        assertEquals("propValue must not be null for >; use an IS NULL/IS NOT NULL condition instead", ex.getMessage());
-    }
-
-    @Test
-    void testGetOperator() {
+    void testOperator() {
         GreaterThan condition = new GreaterThan("field", "value");
         assertEquals(Operator.GREATER_THAN, condition.operator());
     }
 
     @Test
-    void testGetPropName() {
+    void testPropName() {
         GreaterThan condition = new GreaterThan("userName", "John");
         assertEquals("userName", condition.propName());
     }
 
     @Test
-    void testGetPropValue_Null() {
-        // A null RHS is rejected at construction: `x > NULL` can never be true under three-valued logic.
-        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> new GreaterThan("field", null));
-        assertEquals("propValue must not be null for >; use an IS NULL/IS NOT NULL condition instead", ex.getMessage());
-    }
-
-    @Test
-    void testPropValueAs() {
+    void testPropValueAsInteger() {
         GreaterThan condition = new GreaterThan("age", 30);
         Integer value = condition.propValueAs(Integer.class);
         assertEquals(Integer.valueOf(30), value);
     }
 
     @Test
-    void testPropValueAs_String() {
+    void testPropValueAsString() {
         GreaterThan condition = new GreaterThan("name", "Alice");
         String value = condition.propValueAs(String.class);
         assertEquals("Alice", value);
     }
 
     @Test
-    void testParameters() {
+    void testParametersWithStringValue() {
         GreaterThan condition = new GreaterThan("status", "active");
         List<Object> params = condition.parameters();
         assertEquals(1, params.size());
@@ -110,73 +103,34 @@ public class GreaterThanTest extends TestBase {
     }
 
     @Test
-    void testParameters_MultipleValues() {
+    void testParametersWithIntegerValue() {
         GreaterThan condition = new GreaterThan("count", 42);
         List<Object> params = condition.parameters();
         assertEquals(1, params.size());
         assertEquals(42, (int) params.get(0));
     }
 
+    @ParameterizedTest(name = "[{index}] {0} > {1} ({2}) -> {3}")
+    @MethodSource("toSqlCases")
+    void testToSqlWithNamingPolicy(final String propName, final Object value, final NamingPolicy policy, final String expectedSql) {
+        GreaterThan condition = new GreaterThan(propName, value);
+        assertEquals(expectedSql, condition.toSql(policy));
+    }
+
     @Test
     void testToString() {
         GreaterThan gt = Filters.gt("salary", 50000);
-        String result = gt.toString();
-        assertEquals("salary > 50000", result);
-    }
-
-    @Test
-    void testToString_NoArgs() {
-        GreaterThan condition = new GreaterThan("age", 18);
-        String result = condition.toString();
-        assertNotNull(result);
-        assertTrue(result.contains("age"));
-        assertTrue(result.contains("18"));
-    }
-
-    @Test
-    void testToString_NoChange() {
-        GreaterThan condition = new GreaterThan("userName", "Alice");
-        String result = condition.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(result.contains("userName"));
-        assertTrue(result.contains("Alice"));
-    }
-
-    @Test
-    void testToString_SnakeCase() {
-        GreaterThan condition = new GreaterThan("userName", "Bob");
-        String result = condition.toSql(NamingPolicy.SNAKE_CASE);
-        assertTrue(result.contains("user_name"));
-    }
-
-    @Test
-    void testToStringWithNamingPolicy() {
-        GreaterThan gt = Filters.gt("yearOfBirth", 1990);
-        String result = gt.toSql(NamingPolicy.SNAKE_CASE);
-        assertEquals("year_of_birth > 1990", result);
+        assertEquals("salary > 50000", gt.toString());
     }
 
     @Test
     void testToStringWithString() {
         GreaterThan gt = Filters.gt("grade", "B");
-        String result = gt.toString();
-        assertEquals("grade > 'B'", result);
+        assertEquals("grade > 'B'", gt.toString());
     }
 
     @Test
-    void testComplexComparison() {
-        // Test chaining multiple conditions
-        GreaterThan salary = Filters.gt("salary", 50000);
-        GreaterThanOrEqual experience = Filters.ge("yearsExperience", 5);
-        LessThan age = Filters.lt("age", 50);
-
-        And qualified = salary.and(experience).and(age);
-
-        assertNotNull(qualified);
-        assertEquals(3, qualified.conditions().size());
-    }
-
-    @Test
-    void testWithSubQuery() {
+    void testToStringWithSubQuery() {
         SubQuery subQuery = Filters.subQuery("SELECT AVG(salary) FROM employees");
         GreaterThan gt = new GreaterThan("salary", subQuery);
 
@@ -195,7 +149,7 @@ public class GreaterThanTest extends TestBase {
     }
 
     @Test
-    void testHashCode_DifferentValues() {
+    void testHashCodeDifferentValues() {
         GreaterThan cond1 = new GreaterThan("age", 25);
         GreaterThan cond2 = new GreaterThan("age", 30);
         assertNotEquals(cond1.hashCode(), cond2.hashCode());
@@ -217,49 +171,10 @@ public class GreaterThanTest extends TestBase {
     }
 
     @Test
-    void testEquals_DifferentClass() {
-        GreaterThan condition = new GreaterThan("field", "value");
-        assertNotEquals(condition, "string");
-    }
-
-    @Test
-    void testEquals_DifferentOperator() {
+    void testEqualsDifferentOperator() {
         GreaterThan greaterThan = new GreaterThan("field", 10);
         LessThan lessThan = new LessThan("field", 10);
         assertNotEquals(greaterThan, lessThan);
-    }
-
-    @Test
-    void testEquals_DifferentPropName() {
-        GreaterThan cond1 = new GreaterThan("field1", "value");
-        GreaterThan cond2 = new GreaterThan("field2", "value");
-        assertNotEquals(cond1, cond2);
-    }
-
-    @Test
-    void testEquals_DifferentPropValue() {
-        GreaterThan cond1 = new GreaterThan("field", "value1");
-        GreaterThan cond2 = new GreaterThan("field", "value2");
-        assertNotEquals(cond1, cond2);
-    }
-
-    @Test
-    void testEquals_EqualObjects() {
-        GreaterThan cond1 = new GreaterThan("status", "active");
-        GreaterThan cond2 = new GreaterThan("status", "active");
-        assertEquals(cond1, cond2);
-    }
-
-    @Test
-    void testEquals_Null() {
-        GreaterThan condition = new GreaterThan("field", "value");
-        assertNotEquals(null, condition);
-    }
-
-    @Test
-    void testEquals_SameObject() {
-        GreaterThan condition = new GreaterThan("field", "value");
-        assertEquals(condition, condition);
     }
 
     @Test
@@ -275,7 +190,7 @@ public class GreaterThanTest extends TestBase {
         GreaterThan cond1 = new GreaterThan("a", 1);
         GreaterThan cond2 = new GreaterThan("b", 2);
         And result = cond1.and(cond2);
-        assertEquals(Integer.valueOf(2), result.conditions().size());
+        assertEquals(2, result.conditions().size());
     }
 
     @Test
@@ -283,6 +198,25 @@ public class GreaterThanTest extends TestBase {
         GreaterThan cond1 = new GreaterThan("a", 1);
         GreaterThan cond2 = new GreaterThan("b", 2);
         Or result = cond1.or(cond2);
-        assertEquals(Integer.valueOf(2), result.conditions().size());
+        assertEquals(2, result.conditions().size());
+    }
+
+    @Test
+    void testComplexComparison() {
+        // Test chaining multiple conditions
+        GreaterThan salary = Filters.gt("salary", 50000);
+        GreaterThanOrEqual experience = Filters.ge("yearsExperience", 5);
+        LessThan age = Filters.lt("age", 50);
+
+        And qualified = salary.and(experience).and(age);
+
+        assertNotNull(qualified);
+        assertEquals(3, qualified.conditions().size());
+    }
+
+    private static Stream<Arguments> toSqlCases() {
+        return Stream.of(Arguments.of("userName", "Alice", NamingPolicy.NO_CHANGE, "userName > 'Alice'"),
+                Arguments.of("userName", "Bob", NamingPolicy.SNAKE_CASE, "user_name > 'Bob'"),
+                Arguments.of("yearOfBirth", 1990, NamingPolicy.SNAKE_CASE, "year_of_birth > 1990"));
     }
 }

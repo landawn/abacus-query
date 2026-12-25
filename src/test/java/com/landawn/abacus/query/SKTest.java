@@ -28,25 +28,6 @@ public class SKTest extends TestBase {
         }
 
         @Test
-        void testBasicPunctuationCharacters() {
-            assertEquals(' ', SK._SPACE);
-            assertEquals('.', SK._PERIOD);
-            assertEquals(',', SK._COMMA);
-            assertEquals(':', SK._COLON);
-            assertEquals(';', SK._SEMICOLON);
-        }
-
-        @Test
-        void testBracketCharacters() {
-            assertEquals('(', SK._PARENTHESIS_L);
-            assertEquals(')', SK._PARENTHESIS_R);
-            assertEquals('[', SK._BRACKET_L);
-            assertEquals(']', SK._BRACKET_R);
-            assertEquals('{', SK._BRACE_L);
-            assertEquals('}', SK._BRACE_R);
-        }
-
-        @Test
         void testBrackets() {
             assertEquals('?', SK._QUESTION_MARK);
             assertEquals("?", SK.QUESTION_MARK);
@@ -128,19 +109,6 @@ public class SKTest extends TestBase {
         }
 
         @Test
-        void testCompoundCharacterStrings() {
-            assertEquals(", ", SK.COMMA_SPACE);
-            assertEquals(": ", SK.COLON_SPACE);
-            assertEquals("; ", SK.SEMICOLON_SPACE);
-            assertEquals(" '", SK.SPACE_SINGLE_QUOTE);
-            assertEquals("' ", SK.SINGLE_QUOTE_SPACE);
-            assertEquals(" \"", SK.SPACE_DOUBLE_QUOTE);
-            assertEquals("\" ", SK.DOUBLE_QUOTE_SPACE);
-            assertEquals(" (", SK.SPACE_PARENTHESIS_L);
-            assertEquals(") ", SK.PARENTHESIS_R_SPACE);
-        }
-
-        @Test
         void testMiscCharacters() {
             assertEquals('^', SK._CIRCUMFLEX);
             assertEquals("^", SK.CIRCUMFLEX);
@@ -182,50 +150,6 @@ public class SKTest extends TestBase {
         }
 
         @Test
-        void testQuoteAndEscapeCharacters() {
-            assertEquals('\\', SK._BACKSLASH);
-            assertEquals('\'', SK._SINGLE_QUOTE);
-            assertEquals('"', SK._DOUBLE_QUOTE);
-        }
-
-        // Tests for Basic String Constants
-
-        @Test
-        void testSingleCharacterStrings() {
-            assertEquals(" ", SK.SPACE);
-            assertEquals(".", SK.PERIOD);
-            assertEquals(",", SK.COMMA);
-            assertEquals(":", SK.COLON);
-            assertEquals(";", SK.SEMICOLON);
-            assertEquals("\\", SK.BACKSLASH);
-            assertEquals("'", SK.SINGLE_QUOTE);
-            assertEquals("\"", SK.DOUBLE_QUOTE);
-            assertEquals("&", SK.AMPERSAND);
-            assertEquals("|", SK.VERTICAL_BAR);
-            assertEquals("_", SK.UNDERSCORE);
-            assertEquals("<", SK.LESS_THAN);
-            assertEquals(">", SK.GREATER_THAN);
-            assertEquals("=", SK.EQUAL);
-            assertEquals("+", SK.PLUS);
-            assertEquals("-", SK.MINUS);
-            assertEquals("%", SK.PERCENT);
-            assertEquals("/", SK.SLASH);
-            assertEquals("*", SK.ASTERISK);
-            assertEquals("?", SK.QUESTION_MARK);
-            assertEquals("(", SK.PARENTHESIS_L);
-            assertEquals(")", SK.PARENTHESIS_R);
-            assertEquals("[", SK.BRACKET_L);
-            assertEquals("]", SK.BRACKET_R);
-            assertEquals("{", SK.BRACE_L);
-            assertEquals("}", SK.BRACE_R);
-            assertEquals("^", SK.CIRCUMFLEX);
-            assertEquals("~", SK.TILDE);
-            assertEquals("$", SK.DOLLAR);
-            assertEquals("#", SK.HASH);
-            assertEquals("!", SK.EXCLAMATION);
-        }
-
-        @Test
         void testSpecialCharacters() {
             assertEquals((char) 0, SK.CHAR_ZERO);
             assertEquals('\n', SK.CHAR_LF);
@@ -243,15 +167,6 @@ public class SKTest extends TestBase {
             assertEquals(';', SK._SEMICOLON);
             assertEquals(";", SK.SEMICOLON);
             assertEquals("; ", SK.SEMICOLON_SPACE);
-        }
-
-        @Test
-        void testSpecialOperatorCharacters() {
-            assertEquals('^', SK._CIRCUMFLEX);
-            assertEquals('~', SK._TILDE);
-            assertEquals('$', SK._DOLLAR);
-            assertEquals('#', SK._HASH);
-            assertEquals('!', SK._EXCLAMATION);
         }
     }
 
@@ -318,33 +233,6 @@ public class SKTest extends TestBase {
             assertEquals("IS NOT", SK.IS_NOT);
             assertEquals("IS NOT NULL", SK.IS_NOT_NULL);
         }
-
-        @Test
-        void testSQLKeywords_Conditions() {
-            assertEquals("EXISTS", SK.EXISTS);
-            assertEquals("LIKE", SK.LIKE);
-            assertEquals("AND", SK.AND);
-            assertEquals("&&", SK.AND_OP);
-            assertEquals("OR", SK.OR);
-            assertEquals("||", SK.OR_OP);
-            assertEquals("XOR", SK.XOR);
-            assertEquals("NOT", SK.NOT);
-            assertEquals("BETWEEN", SK.BETWEEN);
-            assertEquals("IS", SK.IS);
-            assertEquals("IS NOT", SK.IS_NOT);
-            assertEquals("NULL", SK.NULL);
-            assertEquals("IS NULL", SK.IS_NULL);
-            assertEquals("IS NOT NULL", SK.IS_NOT_NULL);
-            assertEquals("EMPTY", SK.EMPTY);
-            assertEquals("IS EMPTY", SK.IS_EMPTY);
-            assertEquals("IS NOT EMPTY", SK.IS_NOT_EMPTY);
-            assertEquals("BLANK", SK.BLANK);
-            assertEquals("IS BLANK", SK.IS_BLANK);
-            assertEquals("IS NOT BLANK", SK.IS_NOT_BLANK);
-            assertEquals("NOT IN", SK.NOT_IN);
-            assertEquals("NOT EXISTS", SK.NOT_EXISTS);
-            assertEquals("NOT LIKE", SK.NOT_LIKE);
-        }
     }
 
     @Nested
@@ -408,7 +296,7 @@ public class SKTest extends TestBase {
             assertEquals("JOIN", SK.JOIN);
             assertEquals("NATURAL", SK.NATURAL);
             assertEquals("INNER", SK.INNER);
-            assertEquals("OUTER", SK.OUTER); // Note: has trailing space
+            assertEquals("OUTER", SK.OUTER);
             assertEquals("LEFT", SK.LEFT);
             assertEquals("RIGHT", SK.RIGHT);
             assertEquals("FULL", SK.FULL);
@@ -436,88 +324,6 @@ public class SKTest extends TestBase {
             assertEquals("DISTINCTROW", SK.DISTINCTROW);
             assertEquals("UNIQUE", SK.UNIQUE);
             assertEquals("TOP", SK.TOP);
-            assertEquals("UNION", SK.UNION);
-            assertEquals("UNION ALL", SK.UNION_ALL);
-            assertEquals("INTERSECT", SK.INTERSECT);
-            assertEquals("EXCEPT", SK.EXCEPT);
-            assertEquals("MINUS", SK.EXCEPT_MINUS);
-        }
-
-        @Test
-        void testSQLKeywords_Clauses() {
-            assertEquals("WHERE", SK.WHERE);
-            assertEquals("GROUP BY", SK.GROUP_BY);
-            assertEquals("PARTITION BY", SK.PARTITION_BY);
-            assertEquals("HAVING", SK.HAVING);
-            assertEquals("ORDER BY", SK.ORDER_BY);
-            assertEquals("LIMIT", SK.LIMIT);
-            assertEquals("OFFSET", SK.OFFSET);
-            assertEquals("FOR UPDATE", SK.FOR_UPDATE);
-            assertEquals("FETCH FIRST", SK.FETCH_FIRST);
-            assertEquals("FETCH NEXT", SK.FETCH_NEXT);
-            assertEquals("ROWS", SK.ROWS);
-            assertEquals("ROWS ONLY", SK.ROWS_ONLY);
-            assertEquals("ROWNUM", SK.ROWNUM);
-        }
-
-        @Test
-        void testSQLKeywords_DDL() {
-            assertEquals("CREATE", SK.CREATE);
-            assertEquals("DROP", SK.DROP);
-            assertEquals("SHOW", SK.SHOW);
-            assertEquals("DESCRIBE", SK.DESCRIBE);
-            assertEquals("ALTER", SK.ALTER);
-            assertEquals("USE", SK.USE);
-            assertEquals("RENAME", SK.RENAME);
-        }
-
-        @Test
-        void testSQLKeywords_DML() {
-            assertEquals("WITH", SK.WITH);
-            assertEquals("MERGE", SK.MERGE);
-            assertEquals("SELECT", SK.SELECT);
-            assertEquals("INSERT", SK.INSERT);
-            assertEquals("INTO", SK.INTO);
-            assertEquals("UPDATE", SK.UPDATE);
-            assertEquals("SET", SK.SET);
-            assertEquals("DELETE", SK.DELETE);
-        }
-
-        @Test
-        void testSQLKeywords_Join() {
-            assertEquals("AS", SK.AS);
-            assertEquals("JOIN", SK.JOIN);
-            assertEquals("NATURAL", SK.NATURAL);
-            assertEquals("INNER", SK.INNER);
-            assertEquals("OUTER", SK.OUTER);
-            assertEquals("LEFT JOIN", SK.LEFT_JOIN);
-            assertEquals("LEFT", SK.LEFT);
-            assertEquals("RIGHT JOIN", SK.RIGHT_JOIN);
-            assertEquals("RIGHT", SK.RIGHT);
-            assertEquals("FULL JOIN", SK.FULL_JOIN);
-            assertEquals("FULL", SK.FULL);
-            assertEquals("CROSS JOIN", SK.CROSS_JOIN);
-            assertEquals("INNER JOIN", SK.INNER_JOIN);
-            assertEquals("NATURAL JOIN", SK.NATURAL_JOIN);
-            assertEquals("CROSS", SK.CROSS);
-            assertEquals("ON", SK.ON);
-            assertEquals("USING", SK.USING);
-        }
-
-        @Test
-        void testSQLKeywords_Misc() {
-            assertEquals("FROM", SK.FROM);
-            assertEquals("ASC", SK.ASC);
-            assertEquals("DESC", SK.DESC);
-            assertEquals("VALUES", SK.VALUES);
-            assertEquals("DISTINCT", SK.DISTINCT);
-            assertEquals("DISTINCTROW", SK.DISTINCTROW);
-            assertEquals("UNIQUE", SK.UNIQUE);
-            assertEquals("TOP", SK.TOP);
-            assertEquals("IN", SK.IN);
-            assertEquals("ANY", SK.ANY);
-            assertEquals("ALL", SK.ALL);
-            assertEquals("SOME", SK.SOME);
             assertEquals("UNION", SK.UNION);
             assertEquals("UNION ALL", SK.UNION_ALL);
             assertEquals("INTERSECT", SK.INTERSECT);
@@ -604,25 +410,28 @@ public class SKTest extends TestBase {
 
         @Test
         void testAllConstantsAreNotNull() {
-            // Test all character constants are not null
-            assertNotNull(SK._SPACE);
-            assertNotNull(SK._PERIOD);
-            assertNotNull(SK._COMMA);
-
-            // Test all string constants are not null
             assertNotNull(SK.SPACE);
             assertNotNull(SK.PERIOD);
             assertNotNull(SK.COMMA);
+            assertNotNull(SK.EQUAL);
 
-            // Test SQL keywords are not null
             assertNotNull(SK.SELECT);
             assertNotNull(SK.FROM);
             assertNotNull(SK.WHERE);
             assertNotNull(SK.INSERT);
             assertNotNull(SK.UPDATE);
             assertNotNull(SK.DELETE);
+            assertNotNull(SK.ORDER_BY);
+            assertNotNull(SK.GROUP_BY);
+            assertNotNull(SK.HAVING);
+            assertNotNull(SK.JOIN);
+            assertNotNull(SK.LEFT_JOIN);
+            assertNotNull(SK.RIGHT_JOIN);
+            assertNotNull(SK.INNER_JOIN);
+            assertNotNull(SK.AND);
+            assertNotNull(SK.OR);
+            assertNotNull(SK.NULL);
 
-            // Test functions are not null
             assertNotNull(SK.COUNT);
             assertNotNull(SK.SUM);
             assertNotNull(SK.MAX);
@@ -670,74 +479,6 @@ public class SKTest extends TestBase {
             assertEquals(commaValue, SK._COMMA);
         }
 
-        @Test
-        void testConstantsNotNull() {
-            assertNotNull(SK.SPACE);
-            assertNotNull(SK.SELECT);
-            assertNotNull(SK.FROM);
-            assertNotNull(SK.WHERE);
-            assertNotNull(SK.ORDER_BY);
-            assertNotNull(SK.GROUP_BY);
-            assertNotNull(SK.HAVING);
-            assertNotNull(SK.JOIN);
-            assertNotNull(SK.LEFT_JOIN);
-            assertNotNull(SK.RIGHT_JOIN);
-            assertNotNull(SK.INNER_JOIN);
-            assertNotNull(SK.COMMA);
-            assertNotNull(SK.PERIOD);
-            assertNotNull(SK.EQUAL);
-            assertNotNull(SK.AND);
-            assertNotNull(SK.OR);
-            assertNotNull(SK.NULL);
-        }
-
-        @Test
-        void testConstantSpellings() {
-            assertEquals(" ", SK.SPACE);
-            assertEquals(".", SK.PERIOD);
-            assertEquals(",", SK.COMMA);
-            assertEquals(", ", SK.COMMA_SPACE);
-            assertEquals(":", SK.COLON);
-            assertEquals(";", SK.SEMICOLON);
-            assertEquals("?", SK.QUESTION_MARK);
-            assertEquals("(", SK.PARENTHESIS_L);
-            assertEquals(")", SK.PARENTHESIS_R);
-            assertEquals("=", SK.EQUAL);
-            assertEquals("!=", SK.NOT_EQUAL);
-            assertEquals("<>", SK.NOT_EQUAL_ANSI);
-            assertEquals(">=", SK.GREATER_THAN_OR_EQUAL);
-            assertEquals("<=", SK.LESS_THAN_OR_EQUAL);
-            assertEquals("SELECT", SK.SELECT);
-            assertEquals("INSERT", SK.INSERT);
-            assertEquals("UPDATE", SK.UPDATE);
-            assertEquals("DELETE", SK.DELETE);
-            assertEquals("FROM", SK.FROM);
-            assertEquals("WHERE", SK.WHERE);
-            assertEquals("AND", SK.AND);
-            assertEquals("OR", SK.OR);
-            assertEquals("ORDER BY", SK.ORDER_BY);
-            assertEquals("GROUP BY", SK.GROUP_BY);
-            assertEquals("LEFT JOIN", SK.LEFT_JOIN);
-            assertEquals("INNER JOIN", SK.INNER_JOIN);
-            assertEquals("IS NULL", SK.IS_NULL);
-            assertEquals("IS NOT NULL", SK.IS_NOT_NULL);
-            assertEquals("NOT IN", SK.NOT_IN);
-            assertEquals("BETWEEN", SK.BETWEEN);
-            assertEquals("LIKE", SK.LIKE);
-        }
-
-        // Tests for Special Cases
-
-        @Test
-        void testSpecialConstants() {
-            // Test special constants that might have unique characteristics
-            assertEquals("ALL", SK.ALL); // ALL is represented as asterisk
-
-            // Test question mark constant for prepared statements
-            assertEquals("?", SK.QUESTION_MARK);
-            assertEquals('?', SK._QUESTION_MARK);
-        }
-
         // Tests for Case Sensitivity
 
         @Test
@@ -775,7 +516,6 @@ public class SKTest extends TestBase {
 
         @Test
         void testSQLSpecificEdgeCases() {
-            // Test that OUTER has trailing space (common SQL syntax)
             assertEquals("OUTER", SK.OUTER);
 
             // Test compound keywords with proper spacing

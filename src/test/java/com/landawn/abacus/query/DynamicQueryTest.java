@@ -6,11 +6,16 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeout;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.lang.reflect.Modifier;
+import java.time.Duration;
 import java.util.AbstractCollection;
 import java.util.AbstractMap;
 import java.util.AbstractSet;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
@@ -21,12 +26,19 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.function.IntFunction;
 
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import com.landawn.abacus.TestBase;
 import com.landawn.abacus.query.DynamicQuery.Builder;
@@ -49,13 +61,13 @@ public class DynamicQueryTest extends TestBase {
 
         @Test
         void testBuilderAndClauseTypesAreFinal() {
-            assertTrue(java.lang.reflect.Modifier.isFinal(DynamicQuery.Builder.class.getModifiers()));
-            assertTrue(java.lang.reflect.Modifier.isFinal(DynamicQuery.SelectClause.class.getModifiers()));
-            assertTrue(java.lang.reflect.Modifier.isFinal(DynamicQuery.FromClause.class.getModifiers()));
-            assertTrue(java.lang.reflect.Modifier.isFinal(DynamicQuery.WhereClause.class.getModifiers()));
-            assertTrue(java.lang.reflect.Modifier.isFinal(DynamicQuery.GroupByClause.class.getModifiers()));
-            assertTrue(java.lang.reflect.Modifier.isFinal(DynamicQuery.HavingClause.class.getModifiers()));
-            assertTrue(java.lang.reflect.Modifier.isFinal(DynamicQuery.OrderByClause.class.getModifiers()));
+            assertTrue(Modifier.isFinal(DynamicQuery.Builder.class.getModifiers()));
+            assertTrue(Modifier.isFinal(DynamicQuery.SelectClause.class.getModifiers()));
+            assertTrue(Modifier.isFinal(DynamicQuery.FromClause.class.getModifiers()));
+            assertTrue(Modifier.isFinal(DynamicQuery.WhereClause.class.getModifiers()));
+            assertTrue(Modifier.isFinal(DynamicQuery.GroupByClause.class.getModifiers()));
+            assertTrue(Modifier.isFinal(DynamicQuery.HavingClause.class.getModifiers()));
+            assertTrue(Modifier.isFinal(DynamicQuery.OrderByClause.class.getModifiers()));
         }
     }
 
@@ -167,9 +179,27 @@ public class DynamicQueryTest extends TestBase {
         }
 
         @Test
-        void testAppendBlankThrows() {
-            Builder builder = DynamicQuery.builder();
+        void testComposedFromCommentsAndBlankMapKeys() {
+            final var builder = DynamicQuery.builder();
+            final var aliases = new LinkedHashMap<String, String>();
+            aliases.put("a /*", "x");
+            aliases.put(" ", "y");
+            final var error = assertThrows(IllegalArgumentException.class, () -> builder.select().append(aliases));
+            assertTrue(error.getMessage().contains("blank"));
+            builder.from().append("t").join("u /* a /* b */ c */", "1=1");
+            assertEquals("FROM t JOIN u /* a /* b */ c */ ON 1=1", builder.build());
+        }
+
+        @Test
+        void testRejectsBlankRawAndSetOperationFragments() {
+            final Builder builder = DynamicQuery.builder();
+
             assertThrows(IllegalArgumentException.class, () -> builder.append("   "));
+            assertThrows(IllegalArgumentException.class, () -> builder.union("   "));
+            assertThrows(IllegalArgumentException.class, () -> builder.unionAll("   "));
+            assertThrows(IllegalArgumentException.class, () -> builder.intersect("   "));
+            assertThrows(IllegalArgumentException.class, () -> builder.except("   "));
+            assertThrows(IllegalArgumentException.class, () -> builder.minus("   "));
         }
     }
 
@@ -288,7 +318,7 @@ public class DynamicQueryTest extends TestBase {
             // clause remains ambiguous even across thousands of otherwise ordinary predicates.
             final String initial = "x = $a$ $$ $a$";
             final String predicates = "v='--X'" + " OR v='--X'".repeat(2_999) + " OR v='# X'".repeat(3_000);
-            org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(5), () -> {
+            assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
                 for (final boolean merge : List.of(false, true)) {
                     final Builder builder = withAmbiguousPrefix(initial, merge);
                     final DynamicQuery.WhereClause where = builder.where();
@@ -329,7 +359,7 @@ public class DynamicQueryTest extends TestBase {
         void testRepeatedQuotedSlashesKeepOtherCommentReadingsActive() {
             final String predicate = "url = 'https://example-site.org/route?id=1&key=hello+there%20ok'";
             final String suffix = predicate + "\n" + (" OR " + predicate).repeat(3_999) + " OR col = 'a -- b'\n AND id = ?";
-            org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(5), () -> {
+            assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
                 for (final boolean merge : List.of(false, true)) {
                     final Builder builder = DynamicQuery.builder();
                     final DynamicQuery.WhereClause where = builder.where();
@@ -425,7 +455,7 @@ public class DynamicQueryTest extends TestBase {
         @Test
         void testClosedDollarQuoteDoesNotKeepClauseOpen() {
             for (final String fragmentPrefix : List.of("tag = '#v", "note = 'a -- b")) {
-                org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(5), () -> {
+                assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
                     final Builder b = DynamicQuery.builder();
                     b.select().append("*");
                     b.from().append("t");
@@ -626,6 +656,83 @@ public class DynamicQueryTest extends TestBase {
         void testOverlappingBlockCommentsCanLeaveADollarQuoteOpen() {
             // Overlapping "/*/" nested block comment before dollar quote must mark region as possibly open.
             assertTrue(DynamicQuery.mayEndInsideOpenRegion("/* /*/ $a$ */ */ $a$"));
+        }
+
+        @Test
+        void testFragmentsCanCompleteDollarStringsAcrossDialectComments() {
+            for (final String first : List.of("x = 1 // $$a\n $$", "x = $a$ $$ $a$")) {
+                final var builder = DynamicQuery.builder();
+                builder.where().append(first).and("y = '$$ // secret'").and("tenant_id = 1");
+                assertTrue(builder.build().endsWith("// secret'\n AND tenant_id = 1"));
+            }
+            for (final String first : List.of("t // $$a\n $$", "t \"a\\\" $$b\" \"c\\\"\" $$", "t --$$")) {
+                final var builder = DynamicQuery.builder();
+                builder.from().append(first);
+                assertThrows(IllegalArgumentException.class, () -> builder.from().join("u '$$ /*'", "1 = 1"), first);
+                assertFalse(builder.build().contains("JOIN"));
+            }
+            // A dollar pair glued to an identifier does not open a new literal.
+            final var identifier = DynamicQuery.builder();
+            identifier.from().append("t --a$$").join("u '$$ /*'", "1 = 1");
+            assertTrue(identifier.build().endsWith("JOIN u '$$ /*' ON 1 = 1"));
+        }
+
+        @ParameterizedTest(name = "Open quote before {0}")
+        @ValueSource(strings = { "color IN ('#a', '')", "color IN ('#a', '#-')", "color IN ('#a','#b')", "color IN ('#a', 'b')", "color = B'#foo'",
+                "color = b'#foo'", "color = q'[a#b]'", "color = Q'[a#b]'", "a = '?# x'", "color = '#='", "a = 'z--'", "a = 'x''#tag'", "a = '#x' || '#y'",
+                "\"x y\" = '#a'", "\"a\"\"b\" = '#a'", "x='a -- ' AND y=' -- '" })
+        void testCommentExposedByEarlierQuoteEndsBeforeFollowingPredicate(final String fragment) {
+            // The first apostrophe can close the previous literal and expose a line comment.
+            final var builder = DynamicQuery.builder();
+            builder.where().append("v = 'open").and(fragment).and("id = ?");
+            assertEquals("WHERE v = 'open AND " + fragment + "\n AND id = ?", builder.build());
+        }
+
+        @Test
+        void testEscapedDelimitersAndLiteralPrefixesAcrossFragments() {
+            assertFalse(continues("", "field"));
+            assertFalse(continues("field", ""));
+            for (final String quote : List.of("]", "'", "\"", "`")) {
+                assertTrue(continues("value" + quote, quote + "tail"), quote);
+            }
+            for (final String prefix : List.of("Q", "q", "E", "e", "B", "b")) {
+                assertTrue(continues(prefix, "'text'"), prefix);
+            }
+            assertTrue(continues("x", "Q'[text]'"));
+            assertTrue(continues("$", "e'text'"));
+            assertTrue(continues("é", "B'text'"));
+            assertTrue(continues("$", "_part9$"));
+            assertFalse(continues("$E", "'text'"));
+            assertFalse(continues("name", "'text'"));
+            assertFalse(continues("x", "z:"));
+            assertFalse(continues("=", "e'text'"));
+            assertFalse(continues("x", "B"));
+            assertFalse(continues("x", "bound"));
+        }
+
+        @Test
+        void testBracketScannerDistinguishesArithmeticFromCompactComments() {
+            for (final String text : List.of("[id]-", "[id]-1", "[id]--", "[id]--x", "[id]--x/")) {
+                assertFalse(DynamicQuery.mayEndInsideOpenRegion(text), text);
+            }
+            for (final String text : List.of("[id]--x//", "[id]--x--", "[id]--x`")) {
+                assertTrue(DynamicQuery.mayEndInsideOpenRegion(text), text);
+            }
+        }
+
+        @Test
+        void testDollarQuoteScannerDistinguishesCommentTerminators() {
+            for (final String text : List.of("$$ok$$-", "$$ok$$/", "$$ok$$--", "$$ok$$--x", "$$ok$$--\r\n", "$$ok$$#\r\n", "$$ok$$// note", "$$ok$$ [a/b-c]",
+                    "$$ok$$ /* / - -- */", "$$ok$$ `name`")) {
+                assertFalse(DynamicQuery.mayEndInsideOpenRegion(text), text);
+            }
+            for (final String text : List.of("$$ok$$--\r", "$$ok$$#\r", "$$ok$$ [abc]]", "$$ok$$ /* /* */", "`open")) {
+                assertTrue(DynamicQuery.mayEndInsideOpenRegion(text), text);
+            }
+            // A delimiter inside a bracket identifier can be visible to a dialect without bracket quoting.
+            for (final String marker : List.of("/*", "--", "//", "#", "'", "\"", "`", "[", "$")) {
+                assertTrue(DynamicQuery.mayEndInsideOpenRegion("$$ok$$ [a" + marker + "b]"), marker);
+            }
         }
 
         private static Builder withAmbiguousPrefix(final String initial, final boolean merge) {
@@ -1308,7 +1415,7 @@ public class DynamicQueryTest extends TestBase {
             final String openers = unclosed + "}";
             final String markers = "#{a}".repeat(100_000);
 
-            org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(5), () -> {
+            assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
                 assertThrows(IllegalArgumentException.class, () -> DynamicQuery.builder().where().append("x = " + openers));
 
                 final Builder open = DynamicQuery.builder();
@@ -1330,13 +1437,13 @@ public class DynamicQueryTest extends TestBase {
             // The cross-fragment line-comment check used to rescan the whole clause for every fragment: 20,000 plain columns took
             // about 1.3 s and 50,000 about 8 s, and quoted MyBatis expressions grew the same way. The clause is now rescanned only
             // while an earlier fragment may have left a quote or block comment open.
-            final List<String> columns = new java.util.ArrayList<>(50_000);
+            final List<String> columns = new ArrayList<>(50_000);
 
             for (int i = 0; i < 50_000; i++) {
                 columns.add(i % 3 == 0 ? "col" + i : i % 3 == 1 ? "COALESCE(#{x" + i + "}, 'unknown') AS c" + i : "t.col_" + i + " AS c" + i);
             }
 
-            org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(5), () -> {
+            assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
                 final Builder wide = DynamicQuery.builder();
                 wide.select().append(columns);
                 wide.from().append("t");
@@ -1364,14 +1471,14 @@ public class DynamicQueryTest extends TestBase {
         // rescan the whole clause for every later quoted fragment; the rescans now wait until the clause has doubled.
         @Test
         void testWideProjectionAfterBackslashLiteralDoesNotRescanEarlierFragments() {
-            final List<String> columns = new java.util.ArrayList<>(50_001);
+            final List<String> columns = new ArrayList<>(50_001);
             columns.add("REPLACE(path, '\\', '/') AS p");
 
             for (int i = 0; i < 50_000; i++) {
                 columns.add(i % 3 == 0 ? "col" + i : i % 3 == 1 ? "COALESCE(#{x" + i + "}, 'unknown') AS c" + i : "t.col_" + i + " AS c" + i);
             }
 
-            org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(5), () -> {
+            assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
                 final Builder wide = DynamicQuery.builder();
                 wide.select().append(columns);
                 wide.from().append("t");
@@ -1380,7 +1487,7 @@ public class DynamicQueryTest extends TestBase {
                 assertTrue(sql.endsWith("COALESCE(#{x49999}, 'unknown') AS c49999 FROM t"));
             });
 
-            org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(5), () -> {
+            assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
                 final Builder escaped = DynamicQuery.builder();
                 escaped.select().append("*");
                 escaped.from().append("t");
@@ -1406,7 +1513,7 @@ public class DynamicQueryTest extends TestBase {
         // Once the FROM clause held a "/*" comment, every join rescanned the whole clause for an unterminated one.
         @Test
         void testFromWithBlockCommentDoesNotRescanOnEveryJoin() {
-            org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(5), () -> {
+            assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
                 final Builder b = DynamicQuery.builder();
                 b.select().append("*");
                 final DynamicQuery.FromClause from = b.from().append("t /* main table */");
@@ -1425,7 +1532,7 @@ public class DynamicQueryTest extends TestBase {
         void testRepeatedHashLiteralsAfterOpenQuoteBuildInLinearTime() {
             // After ESCAPE '\' the MySQL reading keeps a quote open. Each '#FF0000' literal used to copy and rescan the whole buffer.
             final int count = 20_000;
-            final String sql = org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(10), () -> {
+            final String sql = assertTimeoutPreemptively(Duration.ofSeconds(10), () -> {
                 final Builder b = DynamicQuery.builder();
                 b.select().append("*");
                 b.from().append("t");
@@ -1461,7 +1568,7 @@ public class DynamicQueryTest extends TestBase {
         void testMultipleHashLiteralsPerFragmentAfterOpenQuote() {
             final int count = 10_000;
             for (final boolean merge : new boolean[] { false, true }) {
-                final String sql = org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(10), () -> {
+                final String sql = assertTimeoutPreemptively(Duration.ofSeconds(10), () -> {
                     final Builder b = DynamicQuery.builder();
                     b.select().append("*");
                     b.from().append(merge ? "t2 AS [Owner's]" : "t");
@@ -1484,7 +1591,7 @@ public class DynamicQueryTest extends TestBase {
         void testRepeatedHashLiteralsAfterOpenBracketMergeInLinearTime() {
             // [Owner's] leaves a quote open under the readings without bracket identifiers; every WHERE boundary used to rescan.
             final int count = 20_000;
-            final String sql = org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(10), () -> {
+            final String sql = assertTimeoutPreemptively(Duration.ofSeconds(10), () -> {
                 final Builder b = DynamicQuery.builder();
                 b.select().append("*");
                 b.from().append("t2 AS [Owner's]");
@@ -1509,8 +1616,8 @@ public class DynamicQueryTest extends TestBase {
                 for (final String first : NEVER_CLOSING_OPENERS) {
                     buildWhereWithOrFragments(first, fragment, 20); // warm up outside the timed section
 
-                    final String sql = org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(5),
-                            () -> buildWhereWithOrFragments(first, fragment, count), first + " / " + fragment);
+                    final String sql = assertTimeoutPreemptively(Duration.ofSeconds(5), () -> buildWhereWithOrFragments(first, fragment, count),
+                            first + " / " + fragment);
 
                     assertEquals(expectedOrFragments("SELECT * FROM t WHERE " + first, fragment, count), sql, first + " / " + fragment);
                 }
@@ -1526,8 +1633,8 @@ public class DynamicQueryTest extends TestBase {
                 for (final String first : NEVER_CLOSING_OPENERS) {
                     buildWhereWithOrFragments(first, fragment, 20);
 
-                    final String sql = org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(5),
-                            () -> buildWhereWithOrFragments(first, fragment, count), first + " / " + fragment);
+                    final String sql = assertTimeoutPreemptively(Duration.ofSeconds(5), () -> buildWhereWithOrFragments(first, fragment, count),
+                            first + " / " + fragment);
 
                     final String exact = expectedOrFragments("SELECT * FROM t WHERE " + first, fragment, count);
                     assertEquals(exact.replace("\n", ""), sql.replace("\n", ""), first + " / " + fragment);
@@ -1566,7 +1673,7 @@ public class DynamicQueryTest extends TestBase {
             // the merged statement each time, so N = 4000 builds within the timeout.
             final int count = 4000;
             for (final String fragment : List.of("color IN ('#FF0000', '#00FF00')", "\"color\" = '#FF0000'", "c = 'a#b'")) {
-                final java.util.function.IntFunction<Builder> builder = n -> {
+                final IntFunction<Builder> builder = n -> {
                     final Builder b = DynamicQuery.builder();
                     final DynamicQuery.WhereClause where = b.where();
                     where.append("x = 1");
@@ -1579,7 +1686,7 @@ public class DynamicQueryTest extends TestBase {
                 builder.apply(20).build();
 
                 final Builder b = builder.apply(count);
-                final String sql = org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(5), b::build, fragment);
+                final String sql = assertTimeoutPreemptively(Duration.ofSeconds(5), b::build, fragment);
 
                 final String exact = expectedOrFragments("SELECT 'O\\'Brien' AS n WHERE x = 1", fragment, count);
                 if (fragment.startsWith("c = ")) {
@@ -1778,15 +1885,6 @@ public class DynamicQueryTest extends TestBase {
         }
 
         @Test
-        void testDynamicQueryBuilder_selectAppendCollection() {
-            Builder b = DynamicQuery.builder();
-            b.select().append(Arrays.asList("id", "name", "email"));
-            b.from().append("users");
-            String sql = b.build();
-            assertEquals("SELECT id, name, email FROM users", sql);
-        }
-
-        @Test
         void testSelectAppendCollection() {
             Builder builder = DynamicQuery.builder();
             builder.select().append(Arrays.asList("id", "name", "email"));
@@ -1814,7 +1912,7 @@ public class DynamicQueryTest extends TestBase {
         void testSelectAppendCollectionUsesEmptySnapshotDespiteReportedSize() {
             Collection<String> disappearingCollection = new AbstractCollection<>() {
                 @Override
-                public java.util.Iterator<String> iterator() {
+                public Iterator<String> iterator() {
                     return Collections.emptyIterator();
                 }
 
@@ -1839,9 +1937,21 @@ public class DynamicQueryTest extends TestBase {
         }
 
         @Test
+        void testDynamicCollectionValidationKeepsTheWholeClauseUnchangedOnFailure() {
+            final var builder = DynamicQuery.builder();
+            builder.select().append("id");
+            for (final String bad : List.of("name /*", "name = #{x, option='}")) {
+                final var failure = assertThrows(IllegalArgumentException.class, () -> builder.select().append(List.of("other", bad)));
+                assertTrue(failure.getMessage().startsWith("Element in columns must not contain"), failure.getMessage());
+            }
+            builder.where().append("user_id = #{userId}");
+            assertEquals("SELECT id WHERE user_id = #{userId}", builder.build());
+        }
+
+        @Test
         void testSelectAppendCollectionUsesEmptySnapshotWhenInputGrows() {
             // Model a concurrent addition deterministically, just after an empty snapshot.
-            class GrowingQueue extends java.util.concurrent.ConcurrentLinkedQueue<String> {
+            class GrowingQueue extends ConcurrentLinkedQueue<String> {
                 @Override
                 public <T> T[] toArray(final T[] target) {
                     final T[] snapshot = super.toArray(target);
@@ -1863,7 +1973,7 @@ public class DynamicQueryTest extends TestBase {
         void testSelectAppendCollectionUsesActualSnapshotWhenSizeUnderestimatesIt() {
             final Collection<String> columns = new AbstractCollection<>() {
                 @Override
-                public java.util.Iterator<String> iterator() {
+                public Iterator<String> iterator() {
                     return List.of("id").iterator();
                 }
 
@@ -1887,7 +1997,7 @@ public class DynamicQueryTest extends TestBase {
                 private int iteratorCalls;
 
                 @Override
-                public java.util.Iterator<String> iterator() {
+                public Iterator<String> iterator() {
                     return Collections.singleton(iteratorCalls++ == 0 ? "id" : "   ").iterator();
                 }
 
@@ -1942,7 +2052,7 @@ public class DynamicQueryTest extends TestBase {
             final Map<String, String> map = new AbstractMap<>() {
                 @Override
                 public Set<Entry<String, String>> entrySet() {
-                    return new java.util.AbstractSet<>() {
+                    return new AbstractSet<>() {
                         @Override
                         public Iterator<Entry<String, String>> iterator() {
                             return List.of(Map.entry("id", "uid"), Map.entry("name", "label")).iterator();
@@ -2126,15 +2236,33 @@ public class DynamicQueryTest extends TestBase {
         }
 
         @Test
-        void testDynamicQueryBuilder_selectAppendIf() {
-            boolean includeSalary = true;
-            boolean includeBonus = false;
-            Builder b = DynamicQuery.builder();
-            b.select().append("id").appendIf(includeSalary, "salary").appendIf(includeBonus, "bonus");
-            b.from().append("employees");
-            String sql = b.build();
-            assertTrue(sql.contains("salary"));
-            assertFalse(sql.contains("bonus"));
+        void testAliasSnapshotRejectsMalformedEntriesBeforeAppending() {
+            final var builder = DynamicQuery.builder();
+            final var select = builder.select().append("id");
+            final Map<String, String> missingEntry = new AbstractMap<>() {
+                @Override
+                public Set<Entry<String, String>> entrySet() {
+                    return Collections.singleton(null);
+                }
+            };
+            assertEquals("Entry in columnAliases must not be null",
+                    assertThrows(IllegalArgumentException.class, () -> select.append(missingEntry)).getMessage());
+            assertThrows(IllegalArgumentException.class, () -> select.append(Collections.singletonMap(null, "alias")));
+            select.append("name");
+            assertEquals("SELECT id, name", builder.build());
+        }
+
+        @Test
+        void testAliasSnapshotSpansMultipleBufferGrowthSteps() {
+            final Map<String, String> aliases = new LinkedHashMap<>();
+            final StringBuilder expected = new StringBuilder("SELECT id");
+            for (int i = 0; i < 1024; i++) {
+                aliases.put("metric_" + i, "value_" + i);
+                expected.append(", metric_").append(i).append(" AS value_").append(i);
+            }
+            final var builder = DynamicQuery.builder();
+            builder.select().append("id").append(aliases);
+            assertEquals(expected.toString(), builder.build());
         }
 
         @Test
@@ -2355,15 +2483,6 @@ public class DynamicQueryTest extends TestBase {
         }
 
         @Test
-        void testDynamicQueryBuilder_fromWithJoin() {
-            Builder b = DynamicQuery.builder();
-            b.select().append("*");
-            b.from().append("users", "u").leftJoin("orders o", "u.id = o.user_id");
-            String sql = b.build();
-            assertTrue(sql.contains("LEFT JOIN orders o ON u.id = o.user_id"));
-        }
-
-        @Test
         void testFromJoin() {
             Builder builder = DynamicQuery.builder();
             builder.select().append("*");
@@ -2422,15 +2541,6 @@ public class DynamicQueryTest extends TestBase {
             builder.from().append("users", "u").leftJoin("orders o", "u.id = o.user_id");
             String sql = builder.build();
             assertEquals("SELECT * FROM users u LEFT JOIN orders o ON u.id = o.user_id", sql);
-        }
-
-        @Test
-        void testDynamicQueryBuilder_fromRightJoin() {
-            Builder b = DynamicQuery.builder();
-            b.select().append("*");
-            b.from().append("users", "u").rightJoin("orders o", "u.id = o.user_id");
-            String sql = b.build();
-            assertTrue(sql.contains("RIGHT JOIN orders o ON u.id = o.user_id"));
         }
 
         @Test
@@ -2565,7 +2675,7 @@ public class DynamicQueryTest extends TestBase {
 
         @Test
         void testFromJoinsAfterBracketedNamesDoNotRescanClosedComments() {
-            org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(5), () -> {
+            assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
                 for (final String table : List.of("[Customer's Name] t /* main */", "[a]]b] t /**/ /* main */")) {
                     final Builder builder = DynamicQuery.builder();
                     final DynamicQuery.FromClause from = builder.from().append(table);
@@ -2680,6 +2790,16 @@ public class DynamicQueryTest extends TestBase {
             fromContextMarker.from().append("[a");
             assertThrows(IllegalArgumentException.class, () -> fromContextMarker.from().append("b #{m[0]} ' c]"));
             assertEquals("FROM [a", fromContextMarker.build());
+        }
+
+        @Test
+        void testFromRejectsClosingAnAmbiguousMarkerAndRestoresTheFragment() {
+            final var builder = DynamicQuery.builder();
+            final var from = builder.from().append("items #{key");
+            final long mark = from.snapshot();
+            assertThrows(IllegalArgumentException.class, () -> from.append("value = '1'}"));
+            assertEquals(mark, from.snapshot());
+            assertEquals("FROM items #{key\n", builder.build());
         }
     }
 
@@ -3175,7 +3295,7 @@ public class DynamicQueryTest extends TestBase {
             StringBuilder sb = new StringBuilder();
             DynamicQuery.OrderByClause clause = new DynamicQuery.OrderByClause(sb);
 
-            clause.append(java.util.Collections.emptyList());
+            clause.append(Collections.emptyList());
             clause.append("name ASC").appendIf(false, "ignored DESC").appendIf(true, "created_at DESC").appendIfOrElse(false, "priority DESC", "id ASC");
 
             assertEquals("ORDER BY name ASC, created_at DESC, id ASC", sb.toString());
@@ -3193,16 +3313,6 @@ public class DynamicQueryTest extends TestBase {
             builder.limit(10);
             String sql = builder.build();
             assertEquals("SELECT * FROM users LIMIT 10", sql);
-        }
-
-        @Test
-        void testDynamicQueryBuilder_limitIntInt() {
-            Builder b = DynamicQuery.builder();
-            b.select().append("*");
-            b.from().append("users");
-            b.limit(10, 20);
-            String sql = b.build();
-            assertTrue(sql.contains("LIMIT 10 OFFSET 20"));
         }
 
         @Test
@@ -3299,16 +3409,6 @@ public class DynamicQueryTest extends TestBase {
             builder.offsetRows(0).fetchNextRows(10);
 
             assertEquals("SELECT * FROM users OFFSET 0 ROWS FETCH NEXT 10 ROWS ONLY", builder.build());
-        }
-
-        @Test
-        void testDynamicQueryBuilder_offsetAndFetch() {
-            Builder b = DynamicQuery.builder();
-            b.select().append("*");
-            b.from().append("users");
-            b.offsetRows(20).fetchNextRows(10);
-            String sql = b.build();
-            assertTrue(sql.contains("OFFSET 20 ROWS FETCH NEXT 10 ROWS ONLY"));
         }
 
         @Test
@@ -3429,15 +3529,10 @@ public class DynamicQueryTest extends TestBase {
         }
 
         @Test
-        void testBuilder_rejectsBlankSetOperationAndLimitFragments() {
-            final Builder builder = DynamicQuery.builder();
-
-            assertThrows(IllegalArgumentException.class, () -> builder.append("   "));
-            assertThrows(IllegalArgumentException.class, () -> builder.union("   "));
-            assertThrows(IllegalArgumentException.class, () -> builder.unionAll("   "));
-            assertThrows(IllegalArgumentException.class, () -> builder.intersect("   "));
-            assertThrows(IllegalArgumentException.class, () -> builder.except("   "));
-            assertThrows(IllegalArgumentException.class, () -> builder.minus("   "));
+        void testPaginationAndTrailingClausesRespectExistingSeparators() {
+            final var builder = DynamicQuery.builder();
+            builder.orderBy().append("id ");
+            assertEquals("ORDER BY id LIMIT 3 FOR UPDATE NOWAIT", builder.limit(3).append("FOR UPDATE ").append("NOWAIT").build());
         }
 
         @Test
@@ -3452,106 +3547,23 @@ public class DynamicQueryTest extends TestBase {
     @Nested
     class SetOperations {
 
-        @Test
-        void testDynamicQueryBuilder_union() {
-            Builder b = DynamicQuery.builder();
-            b.select().append("id").append("name");
-            b.from().append("active_users");
-            b.union("SELECT id, name FROM archived_users");
-            String sql = b.build();
-            assertTrue(sql.contains("UNION SELECT id, name FROM archived_users"));
-        }
-
-        @Test
-        void testUnion() {
-            Builder builder = DynamicQuery.builder();
-            builder.select().append("id, name");
-            builder.from().append("active_users");
-            builder.union("SELECT id, name FROM inactive_users");
-            String sql = builder.build();
-            assertTrue(sql.contains("UNION"));
-            assertTrue(sql.contains("active_users"));
-            assertTrue(sql.contains("inactive_users"));
-        }
-
-        @Test
-        void testDynamicQueryBuilder_unionAll() {
-            Builder b = DynamicQuery.builder();
-            b.select().append("id").append("name");
-            b.from().append("users");
-            b.unionAll("SELECT id, name FROM temp_users");
-            String sql = b.build();
-            assertTrue(sql.contains("UNION ALL SELECT id, name FROM temp_users"));
-        }
-
-        @Test
-        void testUnionAll() {
-            Builder builder = DynamicQuery.builder();
-            builder.select().append("*");
-            builder.from().append("table1");
-            builder.unionAll("SELECT * FROM table2");
-            String sql = builder.build();
-            assertTrue(sql.contains("UNION ALL"));
-        }
-
-        @Test
-        void testDynamicQueryBuilder_intersect() {
-            Builder b = DynamicQuery.builder();
-            b.select().append("user_id");
-            b.from().append("all_users");
-            b.intersect("SELECT user_id FROM premium_users");
-            String sql = b.build();
-            assertTrue(sql.contains("INTERSECT SELECT user_id FROM premium_users"));
-        }
-
-        @Test
-        void testIntersect() {
-            Builder builder = DynamicQuery.builder();
-            builder.select().append("user_id");
-            builder.from().append("orders");
-            builder.intersect("SELECT user_id FROM premium_members");
-            String sql = builder.build();
-            assertTrue(sql.contains("INTERSECT"));
-        }
-
-        @Test
-        void testDynamicQueryBuilder_except() {
-            Builder b = DynamicQuery.builder();
-            b.select().append("user_id");
-            b.from().append("all_users");
-            b.except("SELECT user_id FROM blocked_users");
-            String sql = b.build();
-            assertTrue(sql.contains("EXCEPT SELECT user_id FROM blocked_users"));
-        }
-
-        @Test
-        void testExcept() {
-            Builder builder = DynamicQuery.builder();
-            builder.select().append("user_id");
-            builder.from().append("all_users");
-            builder.except("SELECT user_id FROM blocked_users");
-            String sql = builder.build();
-            assertTrue(sql.contains("EXCEPT"));
-        }
-
-        @Test
-        void testDynamicQueryBuilder_minus() {
-            Builder b = DynamicQuery.builder();
-            b.select().append("user_id");
-            b.from().append("all_users");
-            b.minus("SELECT user_id FROM inactive_users");
-            String sql = b.build();
-            assertTrue(sql.contains("MINUS SELECT user_id FROM inactive_users"));
-        }
-
-        @Test
-        void testMinus() {
-            Builder builder = DynamicQuery.builder();
-            builder.select().append("id");
-            builder.from().append("table1");
-            builder.minus("SELECT id FROM table2");
-            String sql = builder.build();
-            assertTrue(sql.contains("MINUS"));
+        @ParameterizedTest(name = "{0}")
+        @CsvSource({ "UNION, 'id, name', active_users, 'SELECT id, name FROM archived_users'",
+                "UNION ALL, 'id, name', users, 'SELECT id, name FROM temp_users'", "INTERSECT, user_id, all_users, 'SELECT user_id FROM premium_users'",
+                "EXCEPT, user_id, all_users, 'SELECT user_id FROM blocked_users'", "MINUS, user_id, all_users, 'SELECT user_id FROM inactive_users'" })
+        void testSetOperationAppendsSubquery(final String keyword, final String columns, final String fromTable, final String rightQuery) {
+            final Builder builder = DynamicQuery.builder();
+            builder.select().append(columns);
+            builder.from().append(fromTable);
+            switch (keyword) {
+                case "UNION" -> builder.union(rightQuery);
+                case "UNION ALL" -> builder.unionAll(rightQuery);
+                case "INTERSECT" -> builder.intersect(rightQuery);
+                case "EXCEPT" -> builder.except(rightQuery);
+                case "MINUS" -> builder.minus(rightQuery);
+                default -> throw new IllegalArgumentException("Unexpected set operation: " + keyword);
+            }
+            assertEquals("SELECT " + columns + " FROM " + fromTable + " " + keyword + " " + rightQuery, builder.build());
         }
 
         @Test
@@ -3823,8 +3835,17 @@ public class DynamicQueryTest extends TestBase {
 
                 final String expected = "SELECT " + first + " FROM t WHERE col = 'a -- b'" + (first.startsWith("[") ? "" : "\n")
                         + " OR col = 'a -- b'".repeat(9_999);
-                org.junit.jupiter.api.Assertions.assertTimeout(java.time.Duration.ofSeconds(5), () -> assertEquals(expected, builder.build()));
+                assertTimeout(Duration.ofSeconds(5), () -> assertEquals(expected, builder.build()));
             }
+        }
+
+        @Test
+        void testGroupByCanLeadAQuerySuffix() {
+            final var builder = DynamicQuery.builder();
+            builder.having().append("count(*) > ?");
+            builder.groupBy().append(List.of("account", "category"));
+            builder.orderBy().append("category");
+            assertEquals("GROUP BY account, category HAVING count(*) > ? ORDER BY category", builder.build());
         }
 
         @Test
@@ -4034,7 +4055,7 @@ public class DynamicQueryTest extends TestBase {
                 builder.select().append("id");
                 final Collection<String> columns = new AbstractCollection<>() {
                     @Override
-                    public java.util.Iterator<String> iterator() {
+                    public Iterator<String> iterator() {
                         assertEquals("SELECT id", builder.build());
                         return List.of("name").iterator();
                     }
@@ -4274,10 +4295,10 @@ public class DynamicQueryTest extends TestBase {
 
             final int threadCount = 8;
             final int buildsPerThread = 3000;
-            final java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(threadCount);
+            final ExecutorService pool = Executors.newFixedThreadPool(threadCount);
 
             try {
-                final List<java.util.concurrent.Future<Integer>> results = new java.util.ArrayList<>();
+                final List<Future<Integer>> results = new ArrayList<>();
 
                 for (int t = 0; t < threadCount; t++) {
                     results.add(pool.submit(() -> {
@@ -4293,8 +4314,8 @@ public class DynamicQueryTest extends TestBase {
                     }));
                 }
 
-                for (final java.util.concurrent.Future<Integer> result : results) {
-                    assertEquals(0, result.get(2, java.util.concurrent.TimeUnit.MINUTES));
+                for (final Future<Integer> result : results) {
+                    assertEquals(0, result.get(2, TimeUnit.MINUTES));
                 }
             } finally {
                 pool.shutdownNow();
@@ -4360,17 +4381,6 @@ public class DynamicQueryTest extends TestBase {
             builder.where().append("id IN (").appendPlaceholders(3).append(")");
             String sql = builder.build();
             assertEquals("SELECT * FROM users WHERE id IN (?, ?, ? )", sql);
-        }
-
-        @Test
-        void testWhereRepeatQuestionMarkZero() {
-            assertThrows(IllegalArgumentException.class, () -> {
-                Builder builder = DynamicQuery.builder();
-                builder.select().append("*");
-                builder.from().append("users");
-                builder.where().append("id IN (").appendPlaceholders(-1).append(")");
-                builder.build();
-            });
         }
 
         @Test
@@ -4591,7 +4601,7 @@ public class DynamicQueryTest extends TestBase {
 
             // A glued prefix that continues no token ("LIKE'%'" holds no E-string) is read on its own too: rescanning the whole
             // clause for each of these took about 85 s for 20,000 of them.
-            org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(java.time.Duration.ofSeconds(5), () -> {
+            assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
                 final Builder like = DynamicQuery.builder();
                 like.select().append("*");
                 like.from().append("t");
@@ -4738,6 +4748,70 @@ public class DynamicQueryTest extends TestBase {
             bracketAndMarkerInFramed.where().append("[a");
             assertThrows(IllegalArgumentException.class, () -> bracketAndMarkerInFramed.where().appendPlaceholders(2, " #{m[0]} ' b] AND id IN (", ")"));
         }
+
+        @Test
+        void testDynamicPlaceholdersFollowingQuotedCommentText() {
+            final var local = DynamicQuery.builder();
+            local.where().append("note = '/*' AND [customer's id] IN (").appendPlaceholders(2).append(")");
+            assertEquals("WHERE note = '/*' AND [customer's id] IN (?, ? )", local.build());
+
+            final var merged = DynamicQuery.builder();
+            merged.select().append("[a]]b] /* ok */");
+            merged.where().append("x='/*' AND y IN (").appendPlaceholders(2).append(")");
+            assertEquals("SELECT [a]]b] /* ok */ WHERE x='/*' AND y IN (?, ? )", merged.build());
+        }
+
+        @Test
+        void testPlaceholderPrefixIsCheckedTogetherWithThePreviousFragment() {
+            for (final String head : List.of("x = 'a", "x = [a]")) {
+                final var builder = DynamicQuery.builder();
+                builder.where().append(head);
+                final String prefix = head.endsWith("]") ? "]'] /* '" : "b' /* '";
+                assertThrows(IllegalArgumentException.class, () -> builder.where().appendPlaceholders(2, prefix, " */ AND y = 1"));
+                assertThrows(IllegalArgumentException.class, () -> builder.where().appendPlaceholders(2, prefix, ""));
+                assertEquals("WHERE " + head, builder.build());
+            }
+        }
+
+        @Test
+        void testPlaceholderBoundariesAreCheckedBeforeTheClosingPostfix() {
+            for (final boolean framed : List.of(true, false)) {
+                final var builder = DynamicQuery.builder();
+                final var where = builder.where().append("x = 'a").and("y = '/* '");
+                if (framed) {
+                    assertThrows(IllegalArgumentException.class, () -> where.appendPlaceholders(2, "(", ") */ AND z = 1"));
+                } else {
+                    assertThrows(IllegalArgumentException.class, () -> where.appendPlaceholders(2));
+                }
+                where.and("*/ z = 1");
+                assertFalse(builder.build().contains("?"));
+                final var cross = DynamicQuery.builder();
+                cross.select().append("'a");
+                final var clause = cross.where().append("y = '/* '");
+                if (framed) {
+                    clause.appendPlaceholders(2, "(", ") */ AND z = 1");
+                } else {
+                    clause.appendPlaceholders(2).and("*/ z = 1");
+                }
+                assertThrows(IllegalArgumentException.class, cross::build);
+            }
+        }
+
+        @Test
+        void testPlaceholderFrameCanCompleteAQuotedMarkerOrLineComment() {
+            final var quoted = DynamicQuery.builder();
+            quoted.where().append("a = '#").appendPlaceholders(1, "{literal}' AND id = ", "");
+            assertEquals("WHERE a = '#{literal}' AND id = ?", quoted.build());
+
+            final var comment = DynamicQuery.builder();
+            comment.where().append("id = /").appendPlaceholders(1, "/ trace", "");
+            assertEquals("WHERE id = // trace\n?", comment.build());
+
+            final var ambiguous = DynamicQuery.builder();
+            ambiguous.where().append("a = #{x").and("b = '1'}");
+            assertThrows(IllegalArgumentException.class, () -> ambiguous.where().appendPlaceholders(1, "", ""));
+            assertThrows(IllegalArgumentException.class, ambiguous::build);
+        }
     }
 
     private static DynamicQuery.FromClause singleArgJoin(final DynamicQuery.FromClause from, final int method, final String joinExpr) {
@@ -4814,5 +4888,9 @@ public class DynamicQueryTest extends TestBase {
         }
 
         return sb.toString();
+    }
+
+    private static boolean continues(final String left, final String right) {
+        return DynamicQuery.mayContinuePrecedingToken(new StringBuilder(left).append(right), left.length(), right);
     }
 }

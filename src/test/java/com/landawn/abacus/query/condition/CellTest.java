@@ -1,5 +1,6 @@
 package com.landawn.abacus.query.condition;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -17,28 +18,13 @@ import com.landawn.abacus.util.NamingPolicy;
 public class CellTest extends TestBase {
 
     @Test
-    void testConstructor_NullOperatorThrowsIllegalArgumentException() {
+    void testConstructorNullOperatorThrowsIllegalArgumentException() {
         // A null operator is an IllegalArgumentException (previously threw NullPointerException).
         assertThrows(IllegalArgumentException.class, () -> new TestCell(null, Filters.eq("status", "ACTIVE")));
     }
 
     @Test
-    void testSortClauseReadsTheSourceLiteralOncePerRender() {
-        for (final Operator op : Arrays.asList(Operator.ORDER_BY, Operator.GROUP_BY)) {
-            final SqlExpression key = new SqlExpression("firstName") {
-                private int reads;
-
-                @Override
-                public String literal() {
-                    return ++reads == 1 ? super.literal() : null;
-                }
-            };
-            assertEquals(op + " first_name", new TestCell(op, key).toSql(NamingPolicy.SNAKE_CASE));
-        }
-    }
-
-    @Test
-    void testGetCondition() {
+    void testCondition() {
         final Equal wrapped = Filters.eq("status", "ACTIVE");
         final TestCell cell = new TestCell(Operator.WHERE, wrapped);
 
@@ -60,12 +46,12 @@ public class CellTest extends TestBase {
         final byte[] first = (byte[]) cell.parameters().get(0);
         first[0] = 9;
 
-        assertTrue(Arrays.equals(new byte[] { 1 }, (byte[]) cell.parameters().get(0)));
+        assertArrayEquals(new byte[] { 1 }, (byte[]) cell.parameters().get(0));
         assertEquals("WHERE payload = '[1]'", cell.toString());
     }
 
     @Test
-    void testDefaultConstructorToString() {
+    void testToSqlWithDefaultConstructor() {
         final EmptyTestCell cell = new EmptyTestCell();
 
         assertNotNull(cell.toSql(NamingPolicy.NO_CHANGE));
@@ -74,7 +60,7 @@ public class CellTest extends TestBase {
     }
 
     @Test
-    void testToString() {
+    void testToSqlWithSnakeCaseNamingPolicy() {
         final TestCell cell = new TestCell(Operator.WHERE, Filters.eq("userName", "ACTIVE"));
 
         final String sql = cell.toSql(NamingPolicy.SNAKE_CASE);
@@ -84,7 +70,22 @@ public class CellTest extends TestBase {
     }
 
     @Test
-    void testCellToSqlRendersNullLiteralExplicitlyWhenWrappedConditionReturnsNull() {
+    void testToSqlSortClauseReadsSourceLiteralOncePerRender() {
+        for (final Operator op : Arrays.asList(Operator.ORDER_BY, Operator.GROUP_BY)) {
+            final SqlExpression key = new SqlExpression("firstName") {
+                private int reads;
+
+                @Override
+                public String literal() {
+                    return ++reads == 1 ? super.literal() : null;
+                }
+            };
+            assertEquals(op + " first_name", new TestCell(op, key).toSql(NamingPolicy.SNAKE_CASE));
+        }
+    }
+
+    @Test
+    void testToSqlRendersNullLiteralWhenWrappedConditionReturnsNull() {
         // Cell.toSql must stringify null from cond.toSql(...) as "null" rather than silently dropping it.
         final Condition nullRenderer = new SqlExpression("#tmp") {
             @Override
@@ -105,7 +106,7 @@ public class CellTest extends TestBase {
     }
 
     @Test
-    void testHashCode_DifferentCondition() {
+    void testHashCodeDifferentCondition() {
         final TestCell left = new TestCell(Operator.WHERE, Filters.eq("status", "ACTIVE"));
         final TestCell right = new TestCell(Operator.WHERE, Filters.eq("status", "INACTIVE"));
 
@@ -142,7 +143,7 @@ public class CellTest extends TestBase {
     }
 
     @Test
-    void testEquals_DifferentCondition() {
+    void testEqualsDifferentCondition() {
         final TestCell left = new TestCell(Operator.WHERE, Filters.eq("status", "ACTIVE"));
         final TestCell right = new TestCell(Operator.WHERE, Filters.eq("status", "INACTIVE"));
 

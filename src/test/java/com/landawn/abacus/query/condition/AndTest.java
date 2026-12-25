@@ -9,11 +9,16 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import com.landawn.abacus.TestBase;
 import com.landawn.abacus.query.Filters;
@@ -25,21 +30,19 @@ public class AndTest extends TestBase {
     @Test
     void testConstructor_EmptyConditions() {
         And junction = new And();
-        assertEquals(Integer.valueOf(0), junction.conditions().size());
+        assertEquals(0, junction.conditions().size());
     }
 
     @Test
     void testConstructor_NullConditionInArray() {
-        assertThrows(IllegalArgumentException.class, () -> {
-            new And(new Equal("a", 1), null, new Equal("b", 2));
-        });
+        assertThrows(IllegalArgumentException.class, () -> new And(new Equal("a", 1), null, new Equal("b", 2)));
     }
 
     @Test
     void testConstructor_SingleCondition() {
         Equal cond = new Equal("status", "active");
         And junction = new And(cond);
-        assertEquals((Object) Integer.valueOf(1), junction.conditions().size());
+        assertEquals(1, junction.conditions().size());
     }
 
     @Test
@@ -63,7 +66,7 @@ public class AndTest extends TestBase {
     }
 
     @Test
-    void testConstructorWithEmptyArray() {
+    void testFactoryWithEmptyArray() {
         And and = Filters.and();
 
         assertNotNull(and);
@@ -71,7 +74,7 @@ public class AndTest extends TestBase {
     }
 
     @Test
-    void testConstructorWithVarargs() {
+    void testFactoryWithVarargs() {
         Equal eq1 = Filters.eq("status", "active");
         GreaterThan gt = Filters.gt("age", 18);
 
@@ -96,16 +99,14 @@ public class AndTest extends TestBase {
 
     @Test
     void testConstructor_NullConditionInCollection() {
-        List<Condition> conditions = new java.util.ArrayList<>();
+        List<Condition> conditions = new ArrayList<>();
         conditions.add(new Equal("a", 1));
         conditions.add(null);
-        assertThrows(IllegalArgumentException.class, () -> {
-            new And(conditions);
-        });
+        assertThrows(IllegalArgumentException.class, () -> new And(conditions));
     }
 
     @Test
-    void testConstructorWithCollection() {
+    void testFactoryWithCollection() {
         List<Condition> conditions = Arrays.asList(Filters.eq("department", "Sales"), Filters.ge("salary", 50000), Filters.lt("age", 65));
 
         And and = Filters.and(conditions);
@@ -115,7 +116,7 @@ public class AndTest extends TestBase {
     }
 
     @Test
-    void testConstructorWithNullCollection() {
+    void testFactoryWithNullCollection() {
         And and = Filters.and((Collection<Condition>) null);
 
         assertTrue(and.conditions().isEmpty());
@@ -188,7 +189,7 @@ public class AndTest extends TestBase {
         And original = new And(cond1, cond2);
         And extended = original.and(cond3);
 
-        assertEquals(Integer.valueOf(3), extended.conditions().size());
+        assertEquals(3, extended.conditions().size());
         assertEquals(2, original.conditions().size());
     }
 
@@ -208,9 +209,7 @@ public class AndTest extends TestBase {
     void testAndRejectsNullOnAnEmptyConjunction() {
         And and = Filters.and();
 
-        assertThrows(IllegalArgumentException.class, () -> {
-            and.and(null);
-        });
+        assertThrows(IllegalArgumentException.class, () -> and.and(null));
     }
 
     @Test
@@ -287,15 +286,14 @@ public class AndTest extends TestBase {
         And junction = new And(new Equal("a", 1), new Equal("b", "test"));
         List<Object> params = junction.parameters();
         assertEquals(2, params.size());
-        assertEquals(Integer.valueOf(1), params.get(0));
+        assertEquals(1, params.get(0));
         assertEquals("test", params.get(1));
     }
 
     @Test
     void testParameters_EmptyConditions() {
         And junction = new And();
-        List<Object> params = junction.parameters();
-        assertEquals(0, params.size());
+        assertEquals(0, junction.parameters().size());
     }
 
     @Test
@@ -304,74 +302,30 @@ public class AndTest extends TestBase {
         And outer = new And(inner, new Equal("c", 3));
 
         assertEquals(2, outer.conditions().size());
-        List<Object> params = outer.parameters();
-        assertEquals(3, params.size());
+        assertEquals(List.of(1, 2, 3), outer.parameters());
+    }
+
+    @Test
+    void testComplexNestedAnd() {
+        And nested1 = Filters.and(Filters.eq("a", 1), Filters.eq("b", 2));
+        And nested2 = Filters.and(Filters.eq("c", 3), Filters.eq("d", 4));
+        And complex = Filters.and(nested1, nested2);
+
+        assertEquals(2, complex.conditions().size());
+        assertEquals(List.of(1, 2, 3, 4), complex.parameters());
     }
 
     @Test
     void testToString() {
         And and = Filters.and(Filters.eq("name", "John"), Filters.gt("age", 25));
 
-        String result = and.toString();
-        assertTrue(result.contains("name = 'John'"));
-        assertTrue(result.contains("AND"));
-        assertTrue(result.contains("age > 25"));
+        assertEquals("((name = 'John') AND (age > 25))", and.toString());
     }
 
-    @Test
-    void testToString_EmptyConditions() {
-        And junction = Filters.and();
-        String result = junction.toSql(NamingPolicy.NO_CHANGE);
-        assertEquals("1 = 1", result);
-    }
-
-    @Test
-    void testToString_NoArgs() {
-        And and = new And(new Equal("status", "active"), new Equal("verified", true));
-        String result = and.toString();
-
-        assertTrue(result.contains("AND"));
-        assertTrue(result.contains("status"));
-        assertTrue(result.contains("verified"));
-    }
-
-    @Test
-    void testToString_NoChange() {
-        And junction = new And(new Equal("a", 1), new Equal("b", 2));
-        String result = junction.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(result.contains("AND"));
-        assertTrue(result.contains("a"));
-        assertTrue(result.contains("b"));
-    }
-
-    @Test
-    void testToString_SingleCondition() {
-        And junction = new And(new Equal("status", "active"));
-        String result = junction.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(result.contains("status"));
-        assertFalse(result.contains("AND"));
-    }
-
-    @Test
-    void testToStringWithNamingPolicy() {
-        And and = Filters.and(Filters.eq("firstName", "Jane"), Filters.le("yearOfBirth", 2000));
-
-        String result = and.toSql(NamingPolicy.SNAKE_CASE);
-        assertTrue(result.contains("first_name = 'Jane'"));
-        assertTrue(result.contains("year_of_birth <= 2000"));
-    }
-
-    @Test
-    void testComplexNestedAnd() {
-        And nested1 = Filters.and(Filters.eq("a", 1), Filters.eq("b", 2));
-
-        And nested2 = Filters.and(Filters.eq("c", 3), Filters.eq("d", 4));
-
-        And complex = Filters.and(nested1, nested2);
-
-        assertEquals(2, complex.conditions().size());
-        List<Object> params = complex.parameters();
-        assertEquals(4, params.size());
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("toSqlCases")
+    void testToSql(final String description, final And condition, final NamingPolicy namingPolicy, final String expectedSql) {
+        assertEquals(expectedSql, condition.toSql(namingPolicy));
     }
 
     @Test
@@ -384,41 +338,17 @@ public class AndTest extends TestBase {
     @Test
     void testEquals() {
         And and1 = Filters.and(Filters.eq("name", "Test"), Filters.gt("value", 10));
-
         And and2 = Filters.and(Filters.eq("name", "Test"), Filters.gt("value", 10));
-
         And and3 = Filters.and(Filters.eq("name", "Test"));
+        And and4 = new And(new Equal("b", 2));
 
+        assertEquals(and1, and1);
         assertEquals(and1, and2);
         assertNotEquals(and1, and3);
+        assertNotEquals(and1, and4);
         assertNotEquals(and1, null);
+        assertNotEquals(null, and1);
         assertNotEquals(and1, "string");
-    }
-
-    @Test
-    void testEquals_DifferentConditions() {
-        And j1 = new And(new Equal("a", 1));
-        And j2 = new And(new Equal("b", 2));
-        assertNotEquals(j1, j2);
-    }
-
-    @Test
-    void testEquals_EqualObjects() {
-        And j1 = new And(new Equal("a", 1));
-        And j2 = new And(new Equal("a", 1));
-        assertEquals(j1, j2);
-    }
-
-    @Test
-    void testEquals_Null() {
-        And junction = new And(new Equal("a", 1));
-        assertNotEquals(null, junction);
-    }
-
-    @Test
-    void testEquals_SameObject() {
-        And junction = new And(new Equal("a", 1));
-        assertEquals(junction, junction);
     }
 
     @Test
@@ -430,17 +360,7 @@ public class AndTest extends TestBase {
         assertNotNull(not);
         assertEquals(Operator.NOT, not.operator());
         assertEquals(and, not.condition());
-    }
-
-    @Test
-    void testNotMethod() {
-        And and = new And(new Equal("a", 1), new Equal("b", 2));
-        Not result = and.not();
-
-        assertNotNull(result);
-        assertEquals(Operator.NOT, result.operator());
-        And innerCondition = (And) result.condition();
-        assertEquals(2, innerCondition.conditions().size());
+        assertEquals(2, ((And) not.condition()).conditions().size());
     }
 
     @Test
@@ -454,15 +374,12 @@ public class AndTest extends TestBase {
         assertEquals(2, or.conditions().size());
     }
 
-    @Test
-    void testOrMethod() {
-        And and = new And(new Equal("a", 1));
-        Equal cond = new Equal("b", 2);
-        Or result = and.or(cond);
-
-        assertNotNull(result);
-        assertEquals(Integer.valueOf(2), result.conditions().size());
-        assertEquals(Operator.OR, result.operator());
+    private static Stream<Arguments> toSqlCases() {
+        return Stream.of(Arguments.of("Empty conjunction identity", Filters.and(), NamingPolicy.NO_CHANGE, "1 = 1"),
+                Arguments.of("Single condition NO_CHANGE", new And(new Equal("status", "active")), NamingPolicy.NO_CHANGE, "((status = 'active'))"),
+                Arguments.of("Multiple conditions NO_CHANGE", new And(new Equal("a", 1), new Equal("b", 2)), NamingPolicy.NO_CHANGE, "((a = 1) AND (b = 2))"),
+                Arguments.of("Multiple conditions SNAKE_CASE", Filters.and(Filters.eq("firstName", "Jane"), Filters.le("yearOfBirth", 2000)),
+                        NamingPolicy.SNAKE_CASE, "((first_name = 'Jane') AND (year_of_birth <= 2000))"));
     }
 
     /** A custom operand whose reported operator can change after it has been composed. */

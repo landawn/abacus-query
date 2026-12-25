@@ -4,13 +4,18 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import com.landawn.abacus.TestBase;
 import com.landawn.abacus.query.Filters;
@@ -29,18 +34,18 @@ public class AnyTest extends TestBase {
     }
 
     @Test
-    void testConstructor_RejectsKnownMultiColumnProjection() {
-        final SubQuery subQuery = Filters.subQuery("products", Arrays.asList("price", "tax"), (Condition) null);
-
-        assertThrows(IllegalArgumentException.class, () -> new Any(subQuery));
-    }
-
-    @Test
     void testConstructor_WithRawSQLSubQuery() {
         SubQuery subQuery = Filters.subQuery("SELECT price FROM products WHERE category = 'Electronics'");
         Any condition = new Any(subQuery);
         assertNotNull(condition);
         assertEquals(Operator.ANY, condition.operator());
+    }
+
+    @Test
+    void testConstructor_RejectsKnownMultiColumnProjection() {
+        final SubQuery subQuery = Filters.subQuery("products", Arrays.asList("price", "tax"), (Condition) null);
+
+        assertThrows(IllegalArgumentException.class, () -> new Any(subQuery));
     }
 
     @Test
@@ -83,92 +88,15 @@ public class AnyTest extends TestBase {
         SubQuery retrieved = (SubQuery) condition.condition();
         assertNotNull(retrieved);
         assertEquals(subQuery, retrieved);
+        assertSame(subQuery, condition.subQuery());
     }
 
-    @Test
-    void testParameters() {
-        // Create a subquery with parameters
-        SubQuery subQuery = Filters.subQuery("products", Arrays.asList("price"), Filters.eq("category", "Electronics"));
-        Any any = Filters.any(subQuery);
-
-        var params = any.parameters();
-        assertEquals(1, params.size());
-        assertEquals("Electronics", params.get(0));
-    }
-
-    @Test
-    void testParameters_EmptyForRawSQL() {
-        SubQuery subQuery = Filters.subQuery("SELECT price FROM items");
-        Any condition = new Any(subQuery);
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("parameterCases")
+    void testParameters(final String description, final Any condition, final List<Object> expectedParameters) {
         List<Object> params = condition.parameters();
         assertNotNull(params);
-        assertTrue(params.isEmpty());
-    }
-
-    @Test
-    void testParameters_WithConditionParameters() {
-        Condition whereCondition = new Equal("status", "published");
-        SubQuery subQuery = Filters.subQuery("articles", Arrays.asList("views"), whereCondition);
-        Any condition = new Any(subQuery);
-        List<Object> params = condition.parameters();
-        assertNotNull(params);
-        assertEquals(1, params.size());
-        assertEquals("published", params.get(0));
-    }
-
-    @Test
-    void testBudgetComparison() {
-        // expense > ANY (SELECT budget FROM departments WHERE region = 'West')
-        Condition whereCondition = new Equal("region", "West");
-        SubQuery subQuery = Filters.subQuery("departments", Arrays.asList("budget"), whereCondition);
-        Any condition = new Any(subQuery);
-        assertNotNull(condition);
-    }
-
-    @Test
-    void testGreaterThanAnyScenario() {
-        // salary > ANY (SELECT salary FROM employees WHERE department = 'Sales')
-        SubQuery subQuery = Filters.subQuery("SELECT salary FROM employees WHERE department = 'Sales'");
-        Any condition = new Any(subQuery);
-        String sql = condition.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(sql.contains("ANY"));
-        assertTrue(sql.contains("employees"));
-    }
-
-    @Test
-    void testLessThanAnyScenario() {
-        // price < ANY (SELECT price FROM competitor_products)
-        SubQuery subQuery = Filters.subQuery("SELECT price FROM competitor_products WHERE available = true");
-        Any condition = new Any(subQuery);
-        String sql = condition.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(sql.contains("ANY"));
-    }
-
-    @Test
-    void testPassingScoreCheck() {
-        // student_score > ANY (SELECT passing_score FROM exams WHERE subject = 'Math')
-        Condition whereCondition = new Equal("subject", "Math");
-        SubQuery subQuery = Filters.subQuery("exams", Arrays.asList("passing_score"), whereCondition);
-        Any condition = new Any(subQuery);
-        String sql = condition.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(sql.contains("ANY"));
-    }
-
-    @Test
-    void testManagerAndSalaryComparisonsWithAny() {
-        // Test = ANY (equivalent to IN)
-        SubQuery managerIds = Filters.subQuery("SELECT id FROM employees WHERE is_manager = true");
-        Any anyManager = Filters.any(managerIds);
-
-        // This would be used like: employee_id = ANY (subquery)
-        assertNotNull(anyManager);
-
-        // Test > ANY (greater than at least one)
-        SubQuery juniorSalaries = Filters.subQuery("SELECT salary FROM employees WHERE level = 'junior'");
-        Any anyJuniorSalary = Filters.any(juniorSalaries);
-
-        // This would be used like: salary > ANY (subquery)
-        assertNotNull(anyJuniorSalary);
+        assertEquals(expectedParameters, params);
     }
 
     @Test
@@ -176,28 +104,13 @@ public class AnyTest extends TestBase {
         SubQuery subQuery = Filters.subQuery("SELECT budget FROM departments");
         Any any = Filters.any(subQuery);
 
-        String result = any.toString();
-        assertEquals("ANY (SELECT budget FROM departments)", result);
+        assertEquals("ANY (SELECT budget FROM departments)", any.toString());
     }
 
-    @Test
-    void testToString_NoChange() {
-        SubQuery subQuery = Filters.subQuery("SELECT price FROM products WHERE category = 'Electronics'");
-        Any condition = new Any(subQuery);
-        String result = condition.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(result.contains("ANY"));
-        assertTrue(result.contains("SELECT"));
-    }
-
-    @Test
-    void testToString_WithStructuredQuery() {
-        Condition whereCondition = new LessThan("age", 30);
-        SubQuery subQuery = Filters.subQuery("employees", Arrays.asList("salary"), whereCondition);
-        Any condition = new Any(subQuery);
-        String result = condition.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(result.contains("ANY"));
-        assertTrue(result.contains("SELECT"));
-        assertTrue(result.contains("employees"));
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("toSqlCases")
+    void testToSql(final String description, final Any condition, final NamingPolicy namingPolicy, final String expectedSql) {
+        assertEquals(expectedSql, condition.toSql(namingPolicy));
     }
 
     @Test
@@ -205,51 +118,21 @@ public class AnyTest extends TestBase {
         SubQuery subQuery = Filters.subQuery("SELECT departmentId FROM employees");
         Any any = Filters.any(subQuery);
 
-        // Naming policy should be applied to the subquery
         String result = any.toSql(NamingPolicy.SNAKE_CASE);
         assertTrue(result.contains("ANY"));
-    }
-
-    @Test
-    void testComplexSubQuery() {
-        // Test with a complex subquery
-        SubQuery complexSubQuery = Filters.subQuery("departments", Arrays.asList("budget"),
-                Filters.and(Filters.eq("region", "West"), Filters.gt("employee_count", 50), Filters.ne("status", "inactive")));
-
-        Any any = Filters.any(complexSubQuery);
-
-        var params = any.parameters();
-        assertEquals(3, params.size());
-        assertTrue(params.contains("West"));
-        assertTrue(params.contains(50));
-        assertTrue(params.contains("inactive"));
-    }
-
-    @Test
-    void testWithMultipleConditions() {
-        And andCondition = new And(Arrays.asList(new Equal("active", true), new GreaterThan("stock", 0)));
-        SubQuery subQuery = Filters.subQuery("products", Arrays.asList("price"), andCondition);
-        Any condition = new Any(subQuery);
-        List<Object> params = condition.parameters();
-        assertEquals(2, params.size());
     }
 
     @Test
     void testHashCode() {
         SubQuery subQuery1 = Filters.subQuery("SELECT value FROM table1");
         SubQuery subQuery2 = Filters.subQuery("SELECT value FROM table1");
+        SubQuery subQuery3 = Filters.subQuery("SELECT value FROM table2");
         Any cond1 = new Any(subQuery1);
         Any cond2 = new Any(subQuery2);
-        assertEquals(cond1.hashCode(), cond2.hashCode());
-    }
+        Any cond3 = new Any(subQuery3);
 
-    @Test
-    void testHashCode_DifferentSubQueries() {
-        SubQuery subQuery1 = Filters.subQuery("SELECT value FROM table1");
-        SubQuery subQuery2 = Filters.subQuery("SELECT value FROM table2");
-        Any cond1 = new Any(subQuery1);
-        Any cond2 = new Any(subQuery2);
-        assertNotEquals(cond1.hashCode(), cond2.hashCode());
+        assertEquals(cond1.hashCode(), cond2.hashCode());
+        assertNotEquals(cond1.hashCode(), cond3.hashCode());
     }
 
     @Test
@@ -266,53 +149,39 @@ public class AnyTest extends TestBase {
         assertEquals(any1, any2);
         assertNotEquals(any1, any3);
         assertNotEquals(any1, null);
+        assertNotEquals(null, any1);
         assertNotEquals(any1, "string");
     }
 
-    @Test
-    void testEquals_DifferentClass() {
-        SubQuery subQuery = Filters.subQuery("SELECT value FROM table1");
-        Any condition = new Any(subQuery);
-        assertNotEquals(condition, "string");
+    private static Stream<Arguments> parameterCases() {
+        return Stream.of(Arguments.of("Raw SQL has empty parameters", new Any(Filters.subQuery("SELECT price FROM items")), List.of()),
+                Arguments.of("Single WHERE condition via factory",
+                        Filters.any(Filters.subQuery("products", Arrays.asList("price"), Filters.eq("category", "Electronics"))), List.of("Electronics")),
+                Arguments.of("Single WHERE condition via constructor",
+                        new Any(Filters.subQuery("articles", Arrays.asList("views"), new Equal("status", "published"))), List.of("published")),
+                Arguments.of("Multiple AND conditions via constructor",
+                        new Any(Filters.subQuery("products", Arrays.asList("price"),
+                                new And(Arrays.asList(new Equal("active", true), new GreaterThan("stock", 0))))),
+                        List.of(true, 0)),
+                Arguments.of("Complex three-predicate subquery via factory",
+                        Filters.any(Filters.subQuery("departments", Arrays.asList("budget"),
+                                Filters.and(Filters.eq("region", "West"), Filters.gt("employee_count", 50), Filters.ne("status", "inactive")))),
+                        List.of("West", 50, "inactive")));
     }
 
-    @Test
-    void testEquals_DifferentSubQueries() {
-        SubQuery subQuery1 = Filters.subQuery("SELECT price FROM products");
-        SubQuery subQuery2 = Filters.subQuery("SELECT cost FROM items");
-        Any cond1 = new Any(subQuery1);
-        Any cond2 = new Any(subQuery2);
-        assertNotEquals(cond1, cond2);
-    }
-
-    @Test
-    void testEquals_EqualObjects() {
-        SubQuery subQuery1 = Filters.subQuery("SELECT salary FROM employees WHERE active = true");
-        SubQuery subQuery2 = Filters.subQuery("SELECT salary FROM employees WHERE active = true");
-        Any cond1 = new Any(subQuery1);
-        Any cond2 = new Any(subQuery2);
-        assertEquals(cond1, cond2);
-    }
-
-    @Test
-    void testEquals_Null() {
-        SubQuery subQuery = Filters.subQuery("SELECT value FROM table1");
-        Any condition = new Any(subQuery);
-        assertNotEquals(null, condition);
-    }
-
-    @Test
-    void testEquals_SameObject() {
-        SubQuery subQuery = Filters.subQuery("SELECT price FROM products");
-        Any condition = new Any(subQuery);
-        assertEquals(condition, condition);
-    }
-
-    @Test
-    void testEqualsAnyScenario() {
-        // id = ANY (subquery) is equivalent to IN
-        SubQuery subQuery = Filters.subQuery("SELECT user_id FROM active_sessions");
-        Any condition = new Any(subQuery);
-        assertNotNull(condition);
+    private static Stream<Arguments> toSqlCases() {
+        return Stream.of(
+                Arguments.of("Raw SQL NO_CHANGE", new Any(Filters.subQuery("SELECT price FROM products WHERE category = 'Electronics'")),
+                        NamingPolicy.NO_CHANGE, "ANY (SELECT price FROM products WHERE category = 'Electronics')"),
+                Arguments.of("Sales salaries NO_CHANGE", new Any(Filters.subQuery("SELECT salary FROM employees WHERE department = 'Sales'")),
+                        NamingPolicy.NO_CHANGE, "ANY (SELECT salary FROM employees WHERE department = 'Sales')"),
+                Arguments.of("Competitor products NO_CHANGE", new Any(Filters.subQuery("SELECT price FROM competitor_products WHERE available = true")),
+                        NamingPolicy.NO_CHANGE, "ANY (SELECT price FROM competitor_products WHERE available = true)"),
+                Arguments.of("Structured SubQuery passing score NO_CHANGE",
+                        new Any(Filters.subQuery("exams", Arrays.asList("passing_score"), new Equal("subject", "Math"))), NamingPolicy.NO_CHANGE,
+                        "ANY (SELECT passing_score FROM exams WHERE subject = 'Math')"),
+                Arguments.of("Structured SubQuery employee salary NO_CHANGE",
+                        new Any(Filters.subQuery("employees", Arrays.asList("salary"), new LessThan("age", 30))), NamingPolicy.NO_CHANGE,
+                        "ANY (SELECT salary FROM employees WHERE age < 30)"));
     }
 }

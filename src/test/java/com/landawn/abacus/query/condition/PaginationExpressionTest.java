@@ -12,11 +12,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import com.landawn.abacus.TestBase;
 import com.landawn.abacus.query.Dsl;
 import com.landawn.abacus.query.ParsedSql;
 
 /** Distinguishing pagination and set clauses from columns used as scalar expressions or predicates. */
-class PaginationExpressionTest {
+class PaginationExpressionTest extends TestBase {
 
     @ParameterizedTest(name = "[{index}] SQL {0}")
     @ValueSource(strings = { "OFFSET match + 1 ROWS", "OFFSET match + (2 * 3) ROWS FETCH NEXT 5 ROWS ONLY", "LIMIT match + 1 OFFSET 10",

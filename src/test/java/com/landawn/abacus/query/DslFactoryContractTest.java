@@ -17,6 +17,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import com.landawn.abacus.TestBase;
+import com.landawn.abacus.query.entity.Account;
 
 class DslFactoryContractTest extends TestBase {
 
@@ -26,7 +27,7 @@ class DslFactoryContractTest extends TestBase {
         assertSame(factory.dsl, Dsl.forDialect(factory.dsl.sqlDialect()), factory.name());
     }
 
-    @ParameterizedTest
+    @ParameterizedTest(name = "{0}")
     @CsvSource({ "MSB, users,   name,      (name),       #{name}", "MSC, users,   userName,  (user_name),  #{userName}",
             "MAC, ACCOUNT, firstName, (FIRST_NAME), #{firstName}", "MLC, account, firstName, (firstName),  #{firstName}" })
     void testInsertSingleColumnPreservesMyBatisBindingName(final Factory factory, final String table, final String property, final String expectedColumn,
@@ -38,7 +39,7 @@ class DslFactoryContractTest extends TestBase {
         assertTrue(sql.contains(expectedBinding));
     }
 
-    @ParameterizedTest
+    @ParameterizedTest(name = "{0}")
     @CsvSource({ "MSB, users,   email,        '(firstName, lastName, email)',          #{email}",
             "MSC, users,   emailAddress, '(first_name, last_name, email_address)', #{emailAddress}",
             "MAC, ACCOUNT, email,        '(FIRST_NAME, LAST_NAME, EMAIL)',         #{email}",
@@ -67,13 +68,9 @@ class DslFactoryContractTest extends TestBase {
         final String expected = "tableName must not contain an unterminated block comment: t /* x";
         final Dsl dsl = factory.dsl;
         assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> dsl.update("t /* x")).getMessage(), factory.name());
-        assertEquals(expected,
-                assertThrows(IllegalArgumentException.class, () -> dsl.update("t /* x", com.landawn.abacus.query.entity.Account.class)).getMessage(),
-                factory.name());
+        assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> dsl.update("t /* x", Account.class)).getMessage(), factory.name());
         assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> dsl.deleteFrom("t /* x")).getMessage(), factory.name());
-        assertEquals(expected,
-                assertThrows(IllegalArgumentException.class, () -> dsl.deleteFrom("t /* x", com.landawn.abacus.query.entity.Account.class)).getMessage(),
-                factory.name());
+        assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> dsl.deleteFrom("t /* x", Account.class)).getMessage(), factory.name());
         assertEquals(expected, assertThrows(IllegalArgumentException.class, () -> dsl.selectCountFrom("t /* x")).getMessage(), factory.name());
     }
 
@@ -86,11 +83,11 @@ class DslFactoryContractTest extends TestBase {
         assertTrue(assertThrows(IllegalArgumentException.class, () -> PSC.update(" ")).getMessage().contains("tableName"));
         assertEquals("UPDATE t /* x */ SET a = ?", PSC.update("t /* x */").set("a").build().query());
         assertEquals("DELETE FROM \"t/*x\"", PSC.deleteFrom("\"t/*x\"").build().query());
-        assertEquals("DELETE FROM t", PSC.deleteFrom("t", com.landawn.abacus.query.entity.Account.class).build().query());
+        assertEquals("DELETE FROM t", PSC.deleteFrom("t", Account.class).build().query());
     }
 
     @ParameterizedTest(name = "{0}")
-    @EnumSource(value = Factory.class, names = { "PSB", "PAC", "PLC" })
+    @EnumSource(Factory.class)
     void testSelectReturnsIndependentBuilders(final Factory factory) {
         // Each factory call returns a new SqlBuilder instance
         SqlBuilder instance1 = factory.dsl.select("*");
@@ -112,17 +109,9 @@ class DslFactoryContractTest extends TestBase {
     @ParameterizedTest(name = "{0}")
     @EnumSource(value = Factory.class, names = { "NAC", "NLC" })
     void testSelectRejectsEmptyExpressionColumnsAndSelections(final Factory factory) {
-        assertThrows(IllegalArgumentException.class, () -> {
-            factory.dsl.select("");
-        });
-
-        assertThrows(IllegalArgumentException.class, () -> {
-            factory.dsl.select(new String[0]);
-        });
-
-        assertThrows(IllegalArgumentException.class, () -> {
-            factory.dsl.select(List.<Selection> of());
-        });
+        assertThrows(IllegalArgumentException.class, () -> factory.dsl.select(""));
+        assertThrows(IllegalArgumentException.class, () -> factory.dsl.select(new String[0]));
+        assertThrows(IllegalArgumentException.class, () -> factory.dsl.select(List.<Selection> of()));
     }
 
     @ParameterizedTest(name = "{0}")
@@ -138,7 +127,7 @@ class DslFactoryContractTest extends TestBase {
         assertTrue(sql.contains("FOR UPDATE"));
     }
 
-    @ParameterizedTest
+    @ParameterizedTest(name = "{0}")
     @CsvSource({ "MAC, ACCOUNT, IS_ACTIVE = #{isActive}", "MLC, account, isActive = #{isActive}" })
     void testSelectCountUsesDialectColumnNamesWithMyBatisBindings(final Factory factory, final String table, final String expectedPredicate) {
         final String sql = factory.dsl.selectCountFrom(table).where(Filters.eq("isActive", true)).build().query();

@@ -15,8 +15,10 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
+import com.landawn.abacus.TestBase;
+
 /** Ownership, copying and allocation bounds for values and name collections accepted by conditions. */
-class ConditionSnapshotTest {
+class ConditionSnapshotTest extends TestBase {
 
     @Test
     void testEqualsAnyRejectsEmptyPrimitiveArraysAndKeepsByteArrayAsOneValue() {

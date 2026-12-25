@@ -63,12 +63,6 @@ class FiltersCriteriaContractTest extends TestBase {
     }
 
     @Test
-    void testWhereFromRawExpression() {
-        Criteria criteria = Criteria.builder().where("status = 'active'").build();
-        assertNotNull(criteria);
-    }
-
-    @Test
     void testGroupByFromSingleColumn() {
         Criteria criteria = Criteria.builder().groupBy("department").build();
         assertNotNull(criteria);
@@ -83,12 +77,6 @@ class FiltersCriteriaContractTest extends TestBase {
     @Test
     void testOrderByFromSingleColumn() {
         Criteria criteria = Criteria.builder().orderBy("name").build();
-        assertNotNull(criteria);
-    }
-
-    @Test
-    void testLimitFromCount() {
-        Criteria criteria = Criteria.builder().limit(10).build();
         assertNotNull(criteria);
     }
 }

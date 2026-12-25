@@ -9,9 +9,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.time.LocalDate;
 import java.util.Date;
 import java.util.List;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -44,35 +47,16 @@ public class BetweenTest extends TestBase {
     }
 
     @Test
-    void testConstructorWithDifferentTypes() {
-        // Test with Double
-        Between betweenDouble = Filters.between("price", 10.0, 50.0);
-        assertEquals(10.0, betweenDouble.minValue());
-        assertEquals(50.0, betweenDouble.maxValue());
-
-        // Test with Date
-        Date startDate = new Date(1_700_000_000_000L);
-        Date endDate = new Date(startDate.getTime() + 86_400_000L); // +1 day
-        Between betweenDate = Filters.between("createdDate", startDate, endDate);
-        assertEquals(startDate, betweenDate.minValue());
-        assertEquals(endDate, betweenDate.maxValue());
-
-        // Test with String (alphabetical range)
-        Between betweenString = Filters.between("lastName", "A", "M");
-        assertEquals("A", betweenString.minValue());
-        assertEquals("M", betweenString.maxValue());
-    }
-
-    @ParameterizedTest(name = "[{index}] invalid property name {0}")
-    @NullSource
-    @ValueSource(strings = "")
-    void testConstructorRejectsMissingPropertyNameWithBoundsOneAndTen(final String property) {
-        assertThrows(IllegalArgumentException.class, () -> new Between(property, 1, 10));
-    }
-
-    @Test
-    void testNullBoundsFailBeforeRendering() {
+    void testFactoryRejectsNullValues() {
         assertThrows(IllegalArgumentException.class, () -> Filters.between("value", null, 100));
+        assertThrows(IllegalArgumentException.class, () -> Filters.between("value", 0, null));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("typedRangeBounds")
+    void testConstructorWithTypedBounds(final String description, final Between condition, final Object expectedMin, final Object expectedMax) {
+        assertEquals(expectedMin, condition.minValue());
+        assertEquals(expectedMax, condition.maxValue());
     }
 
     @Test
@@ -94,12 +78,6 @@ public class BetweenTest extends TestBase {
     }
 
     @Test
-    void testFactoryRejectsNullValues() {
-        assertThrows(IllegalArgumentException.class, () -> Filters.between("value", null, 100));
-        assertThrows(IllegalArgumentException.class, () -> Filters.between("value", 0, null));
-    }
-
-    @Test
     void testGetOperator() {
         Between condition = new Between("field", 1, 10);
         assertEquals(Operator.BETWEEN, condition.operator());
@@ -109,13 +87,6 @@ public class BetweenTest extends TestBase {
     void testGetPropName() {
         Between condition = new Between("salary", 50000, 100000);
         assertEquals("salary", condition.propName());
-    }
-
-    @Test
-    void testDoubleValues() {
-        Between condition = new Between("price", 9.99, 99.99);
-        assertEquals(9.99, (Double) condition.minValue());
-        assertEquals(99.99, (Double) condition.maxValue());
     }
 
     @Test
@@ -150,8 +121,20 @@ public class BetweenTest extends TestBase {
         Between between = new Between("price", minQuery, maxQuery);
 
         List<Object> params = between.parameters();
-        // Should get parameters from both subqueries
         assertNotNull(params);
+        assertTrue(params.isEmpty());
+    }
+
+    @Test
+    void testToString() {
+        Between between = Filters.between("age", 18, 65);
+        assertEquals("age BETWEEN 18 AND 65", between.toString());
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("toSqlCases")
+    void testToSql(final String description, final Between condition, final NamingPolicy namingPolicy, final String expectedSql) {
+        assertEquals(expectedSql, condition.toSql(namingPolicy));
     }
 
     @Test
@@ -167,76 +150,6 @@ public class BetweenTest extends TestBase {
         assertTrue(result.contains("SELECT MAX(salary)"));
     }
 
-    // Removed: testBtAlias() - bt() methods have been removed. Use between() instead.
-    @Test
-    void testDateAndCalculatedPriceRangesInPredicates() {
-        // Date range
-        Between dateRange = Filters.between("createdDate", LocalDate.of(2023, 1, 1), LocalDate.of(2023, 12, 31));
-
-        // Price range with calculations
-        SqlExpression minPrice = SqlExpression.of("base_price * 0.9");
-        SqlExpression maxPrice = SqlExpression.of("base_price * 1.1");
-        Between priceRange = new Between("offer_price", minPrice, maxPrice);
-
-        // Complex condition with between
-        And complexCondition = dateRange.and(priceRange).and(Filters.eq("status", "active")).and(Filters.between("quantity", 0, 5).not());
-
-        assertNotNull(complexCondition);
-        assertEquals(4, complexCondition.conditions().size());
-    }
-
-    @Test
-    void testNumericValues() {
-        Between condition = new Between("score", 0, 100);
-        assertEquals(Integer.valueOf(0), condition.minValue());
-        assertEquals(Integer.valueOf(100), condition.maxValue());
-    }
-
-    @Test
-    void testStringValues() {
-        Between condition = new Between("name", "A", "M");
-        assertEquals("A", condition.minValue());
-        assertEquals("M", condition.maxValue());
-    }
-
-    @Test
-    void testToString() {
-        Between between = Filters.between("age", 18, 65);
-        String result = between.toString();
-        assertEquals("age BETWEEN 18 AND 65", result);
-    }
-
-    @Test
-    void testToString_NoChange() {
-        Between condition = new Between("age", 18, 65);
-        String result = condition.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(result.contains("age"));
-        assertTrue(result.contains("BETWEEN"));
-        assertTrue(result.contains("18"));
-        assertTrue(result.contains("65"));
-    }
-
-    @Test
-    void testToString_SnakeCase() {
-        Between condition = new Between("userAge", 18, 65);
-        String result = condition.toSql(NamingPolicy.SNAKE_CASE);
-        assertTrue(result.contains("user_age"));
-    }
-
-    @Test
-    void testToStringWithNamingPolicy() {
-        Between between = Filters.between("orderDate", "2023-01-01", "2023-12-31");
-        String result = between.toSql(NamingPolicy.SNAKE_CASE);
-        assertEquals("order_date BETWEEN '2023-01-01' AND '2023-12-31'", result);
-    }
-
-    @Test
-    void testToStringWithStrings() {
-        Between between = Filters.between("grade", "A", "C");
-        String result = between.toString();
-        assertEquals("grade BETWEEN 'A' AND 'C'", result);
-    }
-
     // An expression property name was converted as one identifier ("sum(unit_price_*_qty)"); only its identifiers
     // are converted now, while identifier names render as before.
     @Test
@@ -250,14 +163,10 @@ public class BetweenTest extends TestBase {
     void testHashCode() {
         Between cond1 = new Between("age", 18, 65);
         Between cond2 = new Between("age", 18, 65);
-        assertEquals(cond1.hashCode(), cond2.hashCode());
-    }
+        Between cond3 = new Between("age", 21, 65);
 
-    @Test
-    void testHashCode_DifferentValues() {
-        Between cond1 = new Between("age", 18, 65);
-        Between cond2 = new Between("age", 21, 65);
-        assertNotEquals(cond1.hashCode(), cond2.hashCode());
+        assertEquals(cond1.hashCode(), cond2.hashCode());
+        assertNotEquals(cond1.hashCode(), cond3.hashCode());
     }
 
     @Test
@@ -274,53 +183,22 @@ public class BetweenTest extends TestBase {
         assertNotEquals(between1, between4); // Different max
         assertNotEquals(between1, between5); // Different property
         assertNotEquals(between1, null);
+        assertNotEquals(null, between1);
         assertNotEquals(between1, "string");
     }
 
     @Test
-    void testEquals_DifferentClass() {
-        Between condition = new Between("age", 18, 65);
-        assertNotEquals(condition, "string");
-    }
+    void testDateAndCalculatedPriceRangesInPredicates() {
+        Between dateRange = Filters.between("createdDate", LocalDate.of(2023, 1, 1), LocalDate.of(2023, 12, 31));
 
-    @Test
-    void testEquals_DifferentMaxValue() {
-        Between cond1 = new Between("age", 18, 65);
-        Between cond2 = new Between("age", 18, 70);
-        assertNotEquals(cond1, cond2);
-    }
+        SqlExpression minPrice = SqlExpression.of("base_price * 0.9");
+        SqlExpression maxPrice = SqlExpression.of("base_price * 1.1");
+        Between priceRange = new Between("offer_price", minPrice, maxPrice);
 
-    @Test
-    void testEquals_DifferentMinValue() {
-        Between cond1 = new Between("age", 18, 65);
-        Between cond2 = new Between("age", 21, 65);
-        assertNotEquals(cond1, cond2);
-    }
+        And complexCondition = dateRange.and(priceRange).and(Filters.eq("status", "active")).and(Filters.between("quantity", 0, 5).not());
 
-    @Test
-    void testEquals_DifferentPropName() {
-        Between cond1 = new Between("age", 18, 65);
-        Between cond2 = new Between("salary", 18, 65);
-        assertNotEquals(cond1, cond2);
-    }
-
-    @Test
-    void testEquals_EqualObjects() {
-        Between cond1 = new Between("age", 18, 65);
-        Between cond2 = new Between("age", 18, 65);
-        assertEquals(cond1, cond2);
-    }
-
-    @Test
-    void testEquals_Null() {
-        Between condition = new Between("age", 18, 65);
-        assertNotEquals(null, condition);
-    }
-
-    @Test
-    void testEquals_SameObject() {
-        Between condition = new Between("age", 18, 65);
-        assertEquals(condition, condition);
+        assertNotNull(complexCondition);
+        assertEquals(4, complexCondition.conditions().size());
     }
 
     @Test
@@ -336,7 +214,7 @@ public class BetweenTest extends TestBase {
         Between cond1 = new Between("age", 18, 65);
         Between cond2 = new Between("salary", 30000, 100000);
         And result = cond1.and(cond2);
-        assertEquals(Integer.valueOf(2), result.conditions().size());
+        assertEquals(2, result.conditions().size());
     }
 
     @Test
@@ -344,6 +222,25 @@ public class BetweenTest extends TestBase {
         Between cond1 = new Between("age", 18, 30);
         Between cond2 = new Between("age", 50, 65);
         Or result = cond1.or(cond2);
-        assertEquals(Integer.valueOf(2), result.conditions().size());
+        assertEquals(2, result.conditions().size());
+    }
+
+    private static Stream<Arguments> typedRangeBounds() {
+        Date startDate = new Date(1_700_000_000_000L);
+        Date endDate = new Date(startDate.getTime() + 86_400_000L);
+        return Stream.of(Arguments.of("Integer bounds via constructor", new Between("score", 0, 100), 0, 100),
+                Arguments.of("Double bounds via constructor", new Between("price", 9.99, 99.99), 9.99, 99.99),
+                Arguments.of("Double bounds via factory", Filters.between("price", 10.0, 50.0), 10.0, 50.0),
+                Arguments.of("Date bounds via factory", Filters.between("createdDate", startDate, endDate), startDate, endDate),
+                Arguments.of("String bounds via constructor", new Between("name", "A", "M"), "A", "M"),
+                Arguments.of("String bounds via factory", Filters.between("lastName", "A", "M"), "A", "M"));
+    }
+
+    private static Stream<Arguments> toSqlCases() {
+        return Stream.of(Arguments.of("Numeric NO_CHANGE", new Between("age", 18, 65), NamingPolicy.NO_CHANGE, "age BETWEEN 18 AND 65"),
+                Arguments.of("Numeric SNAKE_CASE", new Between("userAge", 18, 65), NamingPolicy.SNAKE_CASE, "user_age BETWEEN 18 AND 65"),
+                Arguments.of("String NO_CHANGE", Filters.between("grade", "A", "C"), NamingPolicy.NO_CHANGE, "grade BETWEEN 'A' AND 'C'"),
+                Arguments.of("Date-string SNAKE_CASE", Filters.between("orderDate", "2023-01-01", "2023-12-31"), NamingPolicy.SNAKE_CASE,
+                        "order_date BETWEEN '2023-01-01' AND '2023-12-31'"));
     }
 }

@@ -13,10 +13,15 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import com.landawn.abacus.TestBase;
+import com.landawn.abacus.query.Dsl;
 import com.landawn.abacus.query.Filters;
 import com.landawn.abacus.query.SortDirection;
 import com.landawn.abacus.util.NamingPolicy;
@@ -96,8 +101,7 @@ public class OrderByTest extends TestBase {
         // "/*" one dialect would treat as inert, are rejected too (the builder's own orderBy still accepts "[a/*b]").
         assertThrows(IllegalArgumentException.class, () -> new OrderBy("[a/*b]", SortDirection.DESC));
         assertThrows(IllegalArgumentException.class, () -> new OrderBy("a # note /*", SortDirection.DESC));
-        assertEquals("SELECT a FROM t ORDER BY [a/*b] DESC",
-                com.landawn.abacus.query.Dsl.PSC.select("a").from("t").orderBy("[a/*b]", SortDirection.DESC).build().query());
+        assertEquals("SELECT a FROM t ORDER BY [a/*b] DESC", Dsl.PSC.select("a").from("t").orderBy("[a/*b]", SortDirection.DESC).build().query());
     }
 
     // Regression: PostgreSQL, SQL Server and H2 nest block comments, so "a /* x /* y */" is still open there.
@@ -135,84 +139,6 @@ public class OrderByTest extends TestBase {
     }
 
     @Test
-    void testConstructorWithMultipleProperties() {
-        OrderBy orderBy = new OrderBy("lastName", "firstName", "middleName");
-        String result = orderBy.toString();
-
-        assertTrue(result.contains("lastName"));
-        assertTrue(result.contains("firstName"));
-        assertTrue(result.contains("middleName"));
-    }
-
-    @Test
-    void testConstructorWithSingleProperty() {
-        OrderBy orderBy = new OrderBy("lastName");
-
-        assertEquals("ORDER BY lastName", orderBy.toString());
-        assertEquals(List.of(), orderBy.parameters());
-    }
-
-    @Test
-    void testConstructorWithVarArgs() {
-        OrderBy orderBy = Filters.orderBy("country", "state", "city");
-
-        assertEquals(Operator.ORDER_BY, orderBy.operator());
-        String result = orderBy.toString();
-        assertTrue(result.contains("country, state, city"));
-    }
-
-    @Test
-    void testConstructorWithPropertyAndAscDirection() {
-        OrderBy orderBy = new OrderBy("created", SortDirection.ASC);
-        String result = orderBy.toString();
-
-        assertEquals("ORDER BY created ASC", result);
-        assertEquals(List.of(), orderBy.parameters());
-    }
-
-    @Test
-    void testConstructorWithPropertyAndDirection() {
-        OrderBy orderBy = new OrderBy("salary", SortDirection.DESC);
-        String result = orderBy.toString();
-
-        assertEquals("ORDER BY salary DESC", result);
-        assertEquals(List.of(), orderBy.parameters());
-    }
-
-    @Test
-    void testConstructorWithCollectionAndDirection() {
-        List<String> props = Arrays.asList("priority", "created");
-        OrderBy orderBy = new OrderBy(props, SortDirection.DESC);
-        String result = orderBy.toString();
-
-        assertEquals("ORDER BY priority DESC, created DESC", result);
-        assertEquals(List.of(), orderBy.parameters());
-    }
-
-    @Test
-    void testConstructorWithEmptyMap() {
-        Map<String, SortDirection> orders = new LinkedHashMap<>();
-        assertThrows(IllegalArgumentException.class, () -> {
-            new OrderBy(orders);
-        });
-    }
-
-    @Test
-    void testConstructorWithMap() {
-        Map<String, SortDirection> orders = new LinkedHashMap<>();
-        orders.put("priority", SortDirection.DESC);
-        orders.put("created", SortDirection.ASC);
-
-        OrderBy orderBy = new OrderBy(orders);
-        String result = orderBy.toString();
-
-        assertTrue(result.contains("priority"));
-        assertTrue(result.contains("created"));
-        assertTrue(result.contains("DESC"));
-        assertTrue(result.contains("ASC"));
-    }
-
-    @Test
     void testMapConstructor_nullOrEmptyMap_messageNamesOrders() {
         // twin of GroupByTest#testMapConstructor_nullOrEmptyMap_messageNamesGroupings: this path keeps its own
         // parameter name ('orders'), while the shared null-direction message names the offending key
@@ -234,55 +160,12 @@ public class OrderByTest extends TestBase {
     }
 
     @Test
-    void testMixedDirections() {
-        Map<String, SortDirection> orders = new LinkedHashMap<>();
-        orders.put("priority", SortDirection.DESC);
-        orders.put("created", SortDirection.ASC);
-        orders.put("name", SortDirection.ASC);
-
-        OrderBy orderBy = new OrderBy(orders);
-        String result = orderBy.toString();
-
-        assertEquals("ORDER BY priority DESC, created ASC, name ASC", result);
-        assertEquals(List.of(), orderBy.parameters());
-    }
-
-    @Test
-    void testMultipleColumnsOrdering() {
-        OrderBy orderBy = new OrderBy("country", "state", "city", "street");
-        String result = orderBy.toString();
-
-        assertTrue(result.contains("country"));
-        assertTrue(result.contains("state"));
-        assertTrue(result.contains("city"));
-        assertTrue(result.contains("street"));
-    }
-
-    @Test
     void testPropertyNameWithCommentAndRealTokenAccepted() {
         // Comments are stripped at render time, but the real token keeps the entry well-formed.
         assertEquals("ORDER BY name ASC", new OrderBy("name /* primary */", SortDirection.ASC).toString());
         assertEquals("ORDER BY name, age", new OrderBy("/* primary */ name", "age").toString());
         // A #name (possible SQL Server temporary identifier) is not treated as comment-only by the constructor.
         assertNotNull(new OrderBy("#tmp", SortDirection.ASC));
-    }
-
-    @Test
-    void testSingleColumnAscending() {
-        OrderBy orderBy = new OrderBy("id", SortDirection.ASC);
-        String result = orderBy.toString();
-
-        assertTrue(result.contains("id"));
-        assertTrue(result.contains("ASC"));
-    }
-
-    @Test
-    void testSingleColumnDescending() {
-        OrderBy orderBy = new OrderBy("timestamp", SortDirection.DESC);
-        String result = orderBy.toString();
-
-        assertTrue(result.contains("timestamp"));
-        assertTrue(result.contains("DESC"));
     }
 
     @Test
@@ -443,18 +326,13 @@ public class OrderByTest extends TestBase {
     }
 
     @Test
-    void testEmptyParameterList() {
-        OrderBy orderBy = new OrderBy("col1", "col2");
-
-        assertEquals(0, orderBy.parameters().size());
-    }
-
-    @Test
     void testParameters() {
-        OrderBy orderBy = new OrderBy("column");
+        OrderBy single = new OrderBy("column");
+        assertNotNull(single.parameters());
+        assertTrue(single.parameters().isEmpty());
 
-        assertNotNull(orderBy.parameters());
-        assertTrue(orderBy.parameters().isEmpty());
+        OrderBy multiple = new OrderBy("col1", "col2");
+        assertTrue(multiple.parameters().isEmpty());
     }
 
     @Test
@@ -464,36 +342,11 @@ public class OrderByTest extends TestBase {
         assertEquals("ORDER BY a ## q , b", Filters.orderBy("a ## q", "b").toString());
     }
 
-    @Test
-    void testAscendingDescendingAndSharedColumnDirections() {
-        // Simple ascending order (default)
-        OrderBy orderBy1 = Filters.orderBy("lastName", "firstName");
-        assertTrue(orderBy1.toString().contains("lastName, firstName"));
-
-        // Descending order
-        OrderBy orderBy2 = Filters.orderBy("salary", SortDirection.DESC);
-        assertTrue(orderBy2.toString().contains("salary DESC"));
-
-        // Multiple columns with same direction
-        OrderBy orderBy3 = Filters.orderBy(Arrays.asList("created", "modified"), SortDirection.DESC);
-        assertTrue(orderBy3.toString().contains("created DESC, modified DESC"));
-    }
-
-    @Test
-    void testToString() {
-        OrderBy orderBy = new OrderBy("status");
-        String result = orderBy.toString();
-
-        assertEquals("ORDER BY status", result);
-        assertEquals(List.of(), orderBy.parameters());
-    }
-
-    @Test
-    void testToString_NoArgs() {
-        OrderBy orderBy = new OrderBy("name", "age");
-        String result = orderBy.toString();
-
-        assertEquals("ORDER BY name, age", result);
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("toStringCases")
+    void testToStringAndEmptyParameters(final String description, final OrderBy orderBy, final String expectedSql) {
+        assertEquals(Operator.ORDER_BY, orderBy.operator());
+        assertEquals(expectedSql, orderBy.toString());
         assertEquals(List.of(), orderBy.parameters());
     }
 
@@ -504,42 +357,6 @@ public class OrderByTest extends TestBase {
 
         assertEquals("ORDER BY user_name", result);
         assertEquals(List.of(), orderBy.parameters());
-    }
-
-    @Test
-    void testComplexOrdering() {
-        // Test complex ordering with mixed directions
-        Map<String, SortDirection> complexOrder = new LinkedHashMap<>();
-        complexOrder.put("status", SortDirection.DESC);
-        complexOrder.put("priority", SortDirection.DESC);
-        complexOrder.put("created_date", SortDirection.ASC);
-        complexOrder.put("id", SortDirection.ASC);
-
-        OrderBy orderBy = Filters.orderBy(complexOrder);
-
-        String result = orderBy.toString();
-        assertTrue(result.contains("status DESC"));
-        assertTrue(result.contains("priority DESC"));
-        assertTrue(result.contains("created_date ASC"));
-        assertTrue(result.contains("id ASC"));
-    }
-
-    @Test
-    void testWithCaseExpression() {
-        SqlExpression expr = Filters.expr("CASE WHEN priority=1 THEN 0 ELSE 1 END");
-        OrderBy orderBy = new OrderBy(expr);
-
-        assertEquals("ORDER BY CASE WHEN priority=1 THEN 0 ELSE 1 END", orderBy.toString());
-        assertEquals(List.of(), orderBy.parameters());
-    }
-
-    @Test
-    void testWithExpression() {
-        OrderBy orderBy = new OrderBy(Filters.expr("CASE WHEN status='urgent' THEN 1 ELSE 2 END"));
-        String result = orderBy.toString();
-
-        assertNotNull(result);
-        assertTrue(result.contains("CASE") || result.length() > 0);
     }
 
     @Test
@@ -591,5 +408,41 @@ public class OrderByTest extends TestBase {
 
         assertEquals(orderBy1, orderBy2);
         assertNotEquals(orderBy1, orderBy3);
+    }
+
+    private static Stream<Arguments> toStringCases() {
+        Map<String, SortDirection> twoCols = new LinkedHashMap<>();
+        twoCols.put("priority", SortDirection.DESC);
+        twoCols.put("created", SortDirection.ASC);
+
+        Map<String, SortDirection> threeCols = new LinkedHashMap<>();
+        threeCols.put("priority", SortDirection.DESC);
+        threeCols.put("created", SortDirection.ASC);
+        threeCols.put("name", SortDirection.ASC);
+
+        Map<String, SortDirection> fourCols = new LinkedHashMap<>();
+        fourCols.put("status", SortDirection.DESC);
+        fourCols.put("priority", SortDirection.DESC);
+        fourCols.put("created_date", SortDirection.ASC);
+        fourCols.put("id", SortDirection.ASC);
+
+        return Stream.of(Arguments.of("Single property", new OrderBy("lastName"), "ORDER BY lastName"),
+                Arguments.of("Two varargs properties", new OrderBy("name", "age"), "ORDER BY name, age"),
+                Arguments.of("Three varargs properties", new OrderBy("lastName", "firstName", "middleName"), "ORDER BY lastName, firstName, middleName"),
+                Arguments.of("Four varargs properties", new OrderBy("country", "state", "city", "street"), "ORDER BY country, state, city, street"),
+                Arguments.of("Factory varargs", Filters.orderBy("country", "state", "city"), "ORDER BY country, state, city"),
+                Arguments.of("Single property ASC", new OrderBy("created", SortDirection.ASC), "ORDER BY created ASC"),
+                Arguments.of("Single property DESC", new OrderBy("salary", SortDirection.DESC), "ORDER BY salary DESC"),
+                Arguments.of("Factory single property DESC", Filters.orderBy("salary", SortDirection.DESC), "ORDER BY salary DESC"),
+                Arguments.of("Collection with DESC", new OrderBy(Arrays.asList("priority", "created"), SortDirection.DESC),
+                        "ORDER BY priority DESC, created DESC"),
+                Arguments.of("Factory collection with DESC", Filters.orderBy(Arrays.asList("created", "modified"), SortDirection.DESC),
+                        "ORDER BY created DESC, modified DESC"),
+                Arguments.of("Map with two mixed directions", new OrderBy(twoCols), "ORDER BY priority DESC, created ASC"),
+                Arguments.of("Map with three mixed directions", new OrderBy(threeCols), "ORDER BY priority DESC, created ASC, name ASC"),
+                Arguments.of("Factory map with four mixed directions", Filters.orderBy(fourCols),
+                        "ORDER BY status DESC, priority DESC, created_date ASC, id ASC"),
+                Arguments.of("CASE expression condition", new OrderBy(Filters.expr("CASE WHEN priority=1 THEN 0 ELSE 1 END")),
+                        "ORDER BY CASE WHEN priority=1 THEN 0 ELSE 1 END"));
     }
 }

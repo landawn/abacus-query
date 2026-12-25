@@ -8,9 +8,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -19,11 +22,15 @@ import com.landawn.abacus.util.NamingPolicy;
 
 public class IsNotNaNTest extends TestBase {
 
-    @Test
-    void testConstructor() {
-        IsNotNaN condition = new IsNotNaN("temperature");
-        assertEquals("temperature", condition.propName());
+    @ParameterizedTest(name = "[{index}] propName = {0}")
+    @ValueSource(strings = { "temperature", "calculation_result", "calculationResult" })
+    void testConstructor(final String propName) {
+        IsNotNaN condition = new IsNotNaN(propName);
+
+        assertNotNull(condition);
+        assertEquals(propName, condition.propName());
         assertEquals(Operator.IS_NOT, condition.operator());
+        assertEquals(IsNaN.NAN, condition.propValue());
     }
 
     @ParameterizedTest(name = "[{index}] invalid property name {0}")
@@ -31,31 +38,6 @@ public class IsNotNaNTest extends TestBase {
     @ValueSource(strings = { "" })
     void testConstructorRejectsMissingPropertyName(final String property) {
         assertThrows(IllegalArgumentException.class, () -> new IsNotNaN(property));
-    }
-
-    @Test
-    void testConstructorWithDifferentPropName() {
-        IsNotNaN condition = new IsNotNaN("temperature");
-
-        assertNotNull(condition);
-        assertEquals("temperature", condition.propName());
-        assertEquals(IsNaN.NAN, condition.propValue());
-    }
-
-    @Test
-    void testConstructorWithPropName() {
-        IsNotNaN condition = new IsNotNaN("calculation_result");
-
-        assertNotNull(condition);
-        assertEquals("calculation_result", condition.propName());
-        assertEquals(Operator.IS_NOT, condition.operator());
-        assertEquals(IsNaN.NAN, condition.propValue());
-    }
-
-    @Test
-    void testGetOperator() {
-        IsNotNaN condition = new IsNotNaN("field");
-        assertEquals(Operator.IS_NOT, condition.operator());
     }
 
     @Test
@@ -68,13 +50,19 @@ public class IsNotNaNTest extends TestBase {
     }
 
     @Test
-    void testGetPropName() {
+    void testOperator() {
+        IsNotNaN condition = new IsNotNaN("field");
+        assertEquals(Operator.IS_NOT, condition.operator());
+    }
+
+    @Test
+    void testPropName() {
         IsNotNaN condition = new IsNotNaN("sensorValue");
         assertEquals("sensorValue", condition.propName());
     }
 
     @Test
-    void testGetPropName_DifferentNames() {
+    void testPropNameDifferentNames() {
         IsNotNaN cond1 = new IsNotNaN("value1");
         IsNotNaN cond2 = new IsNotNaN("value2");
         assertNotEquals(cond1.propName(), cond2.propName());
@@ -88,17 +76,14 @@ public class IsNotNaNTest extends TestBase {
     }
 
     @Test
-    void testParameters() {
-        IsNotNaN condition = new IsNotNaN("temperature");
-        List<Object> params = condition.parameters();
-        assertNotNull(params);
-        assertTrue(params.isEmpty());
-    }
+    void testSharedNanConstant() {
+        IsNotNaN condition1 = new IsNotNaN("calc1");
+        IsNotNaN condition2 = new IsNotNaN("calc2");
 
-    @Test
-    void testDoublePropertyName() {
-        IsNotNaN condition = new IsNotNaN("calculationResult");
-        assertEquals("calculationResult", condition.propName());
+        // Both should use the same NAN constant from IsNaN
+        assertSame(condition1.propValue(), condition2.propValue());
+        assertEquals(IsNaN.NAN, condition1.propValue());
+        assertEquals(IsNaN.NAN, condition2.propValue());
     }
 
     @Test
@@ -112,80 +97,35 @@ public class IsNotNaNTest extends TestBase {
     }
 
     @Test
-    void testMultipleInstances() {
-        IsNotNaN cond1 = new IsNotNaN("field1");
-        IsNotNaN cond2 = new IsNotNaN("field2");
-        IsNotNaN cond3 = new IsNotNaN("field3");
+    void testParameters() {
+        IsNotNaN condition = new IsNotNaN("temperature");
+        List<Object> params = condition.parameters();
+        assertNotNull(params);
+        assertTrue(params.isEmpty());
+    }
 
-        assertNotEquals(cond1, cond2);
-        assertNotEquals(cond2, cond3);
-        assertNotEquals(cond1, cond3);
+    @ParameterizedTest(name = "[{index}] {0} ({1}) -> {2}")
+    @MethodSource("toSqlCases")
+    void testToSqlWithNamingPolicy(final String propName, final NamingPolicy policy, final String expectedSql) {
+        IsNotNaN condition = new IsNotNaN(propName);
+        assertEquals(expectedSql, condition.toSql(policy));
     }
 
     @Test
-    void testSharedNANConstant() {
-        IsNotNaN condition1 = new IsNotNaN("calc1");
-        IsNotNaN condition2 = new IsNotNaN("calc2");
-
-        // Both should use the same NAN constant from IsNaN
-        assertSame(condition1.propValue(), condition2.propValue());
-        assertEquals(IsNaN.NAN, condition1.propValue());
-        assertEquals(IsNaN.NAN, condition2.propValue());
+    void testToSqlComplexPropertyName() {
+        IsNotNaN condition = new IsNotNaN("user.profile.score");
+        assertEquals("user.profile.score", condition.propName());
+        assertEquals("user.profile.score IS NOT NAN", condition.toSql(NamingPolicy.NO_CHANGE));
     }
 
     @Test
     void testToString() {
         IsNotNaN condition = new IsNotNaN("calculation_result");
-        String result = condition.toString();
-
-        assertTrue(result.contains("calculation_result"));
-        assertTrue(result.contains("IS NOT"));
-        assertTrue(result.contains("NAN"));
+        assertEquals("calculation_result IS NOT NAN", condition.toString());
     }
 
     @Test
-    void testToString_NoChange() {
-        IsNotNaN condition = new IsNotNaN("temperature");
-        String result = condition.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(result.contains("temperature"));
-        assertTrue(result.contains("IS NOT"));
-        assertTrue(result.contains("NAN"));
-    }
-
-    @Test
-    void testToString_ScreamingSnakeCase() {
-        IsNotNaN condition = new IsNotNaN("fieldName");
-        String result = condition.toSql(NamingPolicy.SCREAMING_SNAKE_CASE);
-        assertTrue(result.contains("FIELD_NAME"));
-    }
-
-    @Test
-    void testToString_SnakeCase() {
-        IsNotNaN condition = new IsNotNaN("sensorValue");
-        String result = condition.toSql(NamingPolicy.SNAKE_CASE);
-        assertTrue(result.contains("sensor_value"));
-    }
-
-    @Test
-    void testToStringWithNamingPolicy() {
-        IsNotNaN condition = new IsNotNaN("computedValue");
-        String result = condition.toSql(NamingPolicy.SCREAMING_SNAKE_CASE);
-
-        assertTrue(result.contains("COMPUTED_VALUE"));
-        assertTrue(result.contains("IS NOT"));
-        assertTrue(result.contains("NAN"));
-    }
-
-    @Test
-    void testComplexPropertyName() {
-        IsNotNaN condition = new IsNotNaN("user.profile.score");
-        assertEquals("user.profile.score", condition.propName());
-        String str = condition.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(str.contains("user.profile.score"));
-    }
-
-    @Test
-    void testWithVariousPropNames() {
+    void testToStringWithVariousPropNames() {
         String[] propNames = { "temperature", "ratio", "calculated_value", "sensor_reading", "percentage" };
 
         for (String propName : propNames) {
@@ -194,11 +134,7 @@ public class IsNotNaNTest extends TestBase {
             assertEquals(propName, condition.propName());
             assertEquals(Operator.IS_NOT, condition.operator());
             assertEquals(IsNaN.NAN, condition.propValue());
-
-            String result = condition.toString();
-            assertTrue(result.contains(propName));
-            assertTrue(result.contains("IS NOT"));
-            assertTrue(result.contains("NAN"));
+            assertEquals(propName + " IS NOT NAN", condition.toString());
         }
     }
 
@@ -210,7 +146,7 @@ public class IsNotNaNTest extends TestBase {
     }
 
     @Test
-    void testHashCode_DifferentValues() {
+    void testHashCodeDifferentValues() {
         IsNotNaN cond1 = new IsNotNaN("value1");
         IsNotNaN cond2 = new IsNotNaN("value2");
         assertNotEquals(cond1.hashCode(), cond2.hashCode());
@@ -230,35 +166,14 @@ public class IsNotNaNTest extends TestBase {
     }
 
     @Test
-    void testEquals_DifferentClass() {
-        IsNotNaN condition = new IsNotNaN("field");
-        assertNotEquals(condition, "string");
-    }
-
-    @Test
-    void testEquals_DifferentPropName() {
+    void testEqualsMultipleDistinctInstances() {
         IsNotNaN cond1 = new IsNotNaN("field1");
         IsNotNaN cond2 = new IsNotNaN("field2");
+        IsNotNaN cond3 = new IsNotNaN("field3");
+
         assertNotEquals(cond1, cond2);
-    }
-
-    @Test
-    void testEquals_EqualObjects() {
-        IsNotNaN cond1 = new IsNotNaN("temperature");
-        IsNotNaN cond2 = new IsNotNaN("temperature");
-        assertEquals(cond1, cond2);
-    }
-
-    @Test
-    void testEquals_Null() {
-        IsNotNaN condition = new IsNotNaN("field");
-        assertNotEquals(null, condition);
-    }
-
-    @Test
-    void testEquals_SameObject() {
-        IsNotNaN condition = new IsNotNaN("field");
-        assertEquals(condition, condition);
+        assertNotEquals(cond2, cond3);
+        assertNotEquals(cond1, cond3);
     }
 
     @Test
@@ -274,7 +189,7 @@ public class IsNotNaNTest extends TestBase {
         IsNotNaN cond1 = new IsNotNaN("temp1");
         IsNotNaN cond2 = new IsNotNaN("temp2");
         And result = cond1.and(cond2);
-        assertEquals(Integer.valueOf(2), result.conditions().size());
+        assertEquals(2, result.conditions().size());
     }
 
     @Test
@@ -282,6 +197,13 @@ public class IsNotNaNTest extends TestBase {
         IsNotNaN cond1 = new IsNotNaN("value1");
         IsNotNaN cond2 = new IsNotNaN("value2");
         Or result = cond1.or(cond2);
-        assertEquals(Integer.valueOf(2), result.conditions().size());
+        assertEquals(2, result.conditions().size());
+    }
+
+    private static Stream<Arguments> toSqlCases() {
+        return Stream.of(Arguments.of("temperature", NamingPolicy.NO_CHANGE, "temperature IS NOT NAN"),
+                Arguments.of("sensorValue", NamingPolicy.SNAKE_CASE, "sensor_value IS NOT NAN"),
+                Arguments.of("fieldName", NamingPolicy.SCREAMING_SNAKE_CASE, "FIELD_NAME IS NOT NAN"),
+                Arguments.of("computedValue", NamingPolicy.SCREAMING_SNAKE_CASE, "COMPUTED_VALUE IS NOT NAN"));
     }
 }

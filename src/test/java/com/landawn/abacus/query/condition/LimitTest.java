@@ -9,11 +9,16 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
 import java.util.List;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import com.landawn.abacus.TestBase;
@@ -100,9 +105,9 @@ public class LimitTest extends TestBase {
         void testStateFieldsAreFinalForSafePublication() {
             // Like every other condition, Limit must be safe to share across threads without synchronization,
             // which the Java memory model guarantees only for final fields.
-            for (final java.lang.reflect.Field field : Limit.class.getDeclaredFields()) {
-                if (!java.lang.reflect.Modifier.isStatic(field.getModifiers())) {
-                    assertTrue(java.lang.reflect.Modifier.isFinal(field.getModifiers()), field.getName());
+            for (final Field field : Limit.class.getDeclaredFields()) {
+                if (!Modifier.isStatic(field.getModifiers())) {
+                    assertTrue(Modifier.isFinal(field.getModifiers()), field.getName());
                 }
             }
 
@@ -134,11 +139,18 @@ public class LimitTest extends TestBase {
             assertEquals(0, limit.offset());
         }
 
-        @Test
-        void testConstructorWithExpression_FloatThrows() {
-            assertThrows(IllegalArgumentException.class, () -> new Limit("LIMIT 1.0"));
-            assertThrows(IllegalArgumentException.class, () -> new Limit("1.0"));
-            assertThrows(IllegalArgumentException.class, () -> new Limit("LIMIT 10 OFFSET 2.5"));
+        @ParameterizedTest(name = "[{index}] rejected expression \"{0}\"")
+        @ValueSource(strings = {
+                // Floating-point numbers
+                "LIMIT 1.0", "1.0", "LIMIT 10 OFFSET 2.5",
+                // Negative numbers
+                "LIMIT -1", "-1", "LIMIT 10 OFFSET -5",
+                // Invalid / unsupported syntax
+                "OFF 5 ROWS FETCH NEXT 20 ROWS ONLY", "OFFSET 5 ROWS NEXT 20 ROWS ONLY", "FETCH FIRST 5 ROWS", "SAMPLE(5)", "FIRST 10 ROWS",
+                // Unbound placeholders
+                "?", "? OFFSET ?", "?, ?", "OFFSET ? ROWS FETCH NEXT ? ROWS ONLY", ":count", "#{count}", "#{limit} OFFSET #{offset}" })
+        void testConstructorWithExpression_RejectsInvalidSyntaxAndPlaceholders(final String invalidExpression) {
+            assertThrows(IllegalArgumentException.class, () -> new Limit(invalidExpression));
         }
 
         @Test
@@ -148,31 +160,6 @@ public class LimitTest extends TestBase {
             assertEquals("LIMIT 9999999999", limit.expression());
             assertEquals(Integer.MAX_VALUE, limit.count());
             assertEquals(0, limit.offset());
-        }
-
-        @Test
-        void testConstructorWithExpression_InvalidFormatThrows() {
-            // OFF is a typo of OFFSET.
-            assertThrows(IllegalArgumentException.class, () -> new Limit("OFF 5 ROWS FETCH NEXT 20 ROWS ONLY"));
-            // NEXT without a preceding FETCH.
-            assertThrows(IllegalArgumentException.class, () -> new Limit("OFFSET 5 ROWS NEXT 20 ROWS ONLY"));
-            // Missing trailing ONLY.
-            assertThrows(IllegalArgumentException.class, () -> new Limit("FETCH FIRST 5 ROWS"));
-            // Not a limit expression at all.
-            assertThrows(IllegalArgumentException.class, () -> new Limit("SAMPLE(5)"));
-            assertThrows(IllegalArgumentException.class, () -> new Limit("FIRST 10 ROWS"));
-        }
-
-        @Test
-        void testConstructorWithExpression_MybatisPlaceholder() {
-            assertThrows(IllegalArgumentException.class, () -> new Limit("#{limit} OFFSET #{offset}"));
-        }
-
-        @Test
-        void testConstructorWithExpression_NegativeThrows() {
-            assertThrows(IllegalArgumentException.class, () -> new Limit("LIMIT -1"));
-            assertThrows(IllegalArgumentException.class, () -> new Limit("-1"));
-            assertThrows(IllegalArgumentException.class, () -> new Limit("LIMIT 10 OFFSET -5"));
         }
 
         @Test
@@ -201,16 +188,6 @@ public class LimitTest extends TestBase {
             assertEquals(SK.LIMIT + SK.SPACE + "20, 10", limit.expression());
             assertEquals(10, limit.count());
             assertEquals(20, limit.offset());
-        }
-
-        @Test
-        void testConstructorWithExpression_RejectsUnboundPlaceholders() {
-            assertThrows(IllegalArgumentException.class, () -> new Limit("?"));
-            assertThrows(IllegalArgumentException.class, () -> new Limit("? OFFSET ?"));
-            assertThrows(IllegalArgumentException.class, () -> new Limit("?, ?"));
-            assertThrows(IllegalArgumentException.class, () -> new Limit("OFFSET ? ROWS FETCH NEXT ? ROWS ONLY"));
-            assertThrows(IllegalArgumentException.class, () -> new Limit(":count"));
-            assertThrows(IllegalArgumentException.class, () -> new Limit("#{count}"));
         }
 
         @Test
@@ -435,83 +412,24 @@ public class LimitTest extends TestBase {
             assertEquals(10, page3.count());
         }
 
-        @Test
-        void testToString_NoArgsWithCountOnly() {
-            Limit limit = new Limit(15);
-            String result = limit.toString();
-
-            assertTrue(result.contains("LIMIT"));
-            assertTrue(result.contains("15"));
+        @ParameterizedTest(name = "{0}")
+        @MethodSource("renderingCases")
+        void testToSqlAndToString(final String description, final Limit limit, final NamingPolicy namingPolicy, final String expectedSql) {
+            assertEquals(expectedSql, limit.toSql(namingPolicy));
+            assertEquals(expectedSql, limit.toString());
         }
 
-        @Test
-        void testToString_NoArgsWithExpression() {
-            Limit limit = new Limit("FETCH FIRST 5 ROWS ONLY");
-            String result = limit.toString();
-
-            assertEquals("FETCH FIRST 5 ROWS ONLY", result);
-        }
-
-        @Test
-        void testToString_NoArgsWithOffset() {
-            Limit limit = new Limit(20, 10);
-            String result = limit.toString();
-
-            assertTrue(result.contains("LIMIT"));
-            assertTrue(result.contains("20"));
-            assertTrue(result.contains("OFFSET"));
-            assertTrue(result.contains("10"));
-        }
-
-        @Test
-        void testToStringFormat() {
-            Limit limit = new Limit(100);
-            String result = limit.toSql(NamingPolicy.SNAKE_CASE);
-
-            assertNotNull(result);
-            assertTrue(result.contains("100"));
-        }
-
-        @Test
-        void testToStringWithCountOnly() {
-            Limit limit = new Limit(10);
-            String result = limit.toSql(NamingPolicy.NO_CHANGE);
-
-            assertTrue(result.contains("LIMIT"));
-            assertTrue(result.contains("10"));
-            assertFalse(result.contains("OFFSET"));
+        static Stream<Arguments> renderingCases() {
+            return Stream.of(Arguments.of("Count only NO_CHANGE", new Limit(10), NamingPolicy.NO_CHANGE, "LIMIT 10"),
+                    Arguments.of("Count only SNAKE_CASE", new Limit(100), NamingPolicy.SNAKE_CASE, "LIMIT 100"),
+                    Arguments.of("Count and offset NO_CHANGE", new Limit(10, 20), NamingPolicy.NO_CHANGE, "LIMIT 10 OFFSET 20"),
+                    Arguments.of("Expression NO_CHANGE", new Limit("FETCH FIRST 5 ROWS ONLY"), NamingPolicy.NO_CHANGE, "FETCH FIRST 5 ROWS ONLY"));
         }
 
         @Test
         void testToStringWithDifferentNamingPolicy() {
             Limit limit = new Limit(10);
-            String result1 = limit.toSql(NamingPolicy.NO_CHANGE);
-            String result2 = limit.toSql(NamingPolicy.SNAKE_CASE);
-
-            // Naming policy shouldn't affect LIMIT clause output significantly
-            assertNotNull(result1);
-            assertNotNull(result2);
-            assertTrue(result1.contains("10"));
-            assertTrue(result2.contains("10"));
-        }
-
-        @Test
-        void testToStringWithExpression() {
-            Limit limit = new Limit("FETCH FIRST 5 ROWS ONLY");
-            String result = limit.toSql(NamingPolicy.NO_CHANGE);
-
-            assertEquals("FETCH FIRST 5 ROWS ONLY", result);
-        }
-
-        @Test
-        void testToStringWithOffsetAndCount() {
-            Limit limit = new Limit(10, 20);
-            String result = limit.toSql(NamingPolicy.NO_CHANGE);
-
-            assertTrue(result.contains("LIMIT"));
-            assertTrue(result.contains("10"));
-            assertTrue(result.contains("OFFSET"));
-            assertTrue(result.contains("20"));
+            assertEquals(limit.toSql(NamingPolicy.NO_CHANGE), limit.toSql(NamingPolicy.SNAKE_CASE));
         }
     }
 
@@ -530,8 +448,13 @@ public class LimitTest extends TestBase {
         void testHashCode() {
             Limit limit1 = new Limit(10);
             Limit limit2 = new Limit(10);
+            Limit withOffset1 = Filters.limit(50, 20);
+            Limit withOffset2 = new Limit(50, 20);
+            Limit diffOffset = Filters.limit(50, 10);
 
             assertEquals(limit1.hashCode(), limit2.hashCode());
+            assertEquals(withOffset1.hashCode(), withOffset2.hashCode());
+            assertNotEquals(withOffset1.hashCode(), diffOffset.hashCode());
         }
 
         @Test
@@ -565,49 +488,30 @@ public class LimitTest extends TestBase {
         }
 
         @Test
-        void testHashCodeWithOffset() {
-            Limit limit1 = new Limit(10, 20);
-            Limit limit2 = new Limit(10, 20);
-
-            assertEquals(limit1.hashCode(), limit2.hashCode());
-        }
-
-        @Test
-        void testHashCodeWithoutExpression() {
-            Limit limit1 = Filters.limit(50, 20);
-            Limit limit2 = Filters.limit(50, 20);
-            assertEquals(limit1.hashCode(), limit2.hashCode());
-
-            Limit limit3 = Filters.limit(50, 10);
-            assertNotEquals(limit1.hashCode(), limit3.hashCode());
-        }
-
-        @Test
         void testEquals() {
             Limit limit1 = new Limit(10);
-            Limit limit2 = new Limit(10);
+            Limit limit2 = Filters.limit(10);
             Limit limit3 = new Limit(20);
 
+            assertEquals(limit1, limit1);
             assertEquals(limit1, limit2);
             assertNotEquals(limit1, limit3);
-            assertEquals(limit1, limit1);
+            assertNotEquals(limit1, new OrderBy("id"));
+            assertNotEquals(limit1, null);
+            assertNotEquals(null, limit1);
         }
 
         @Test
-        void testEquals_SameValues() {
-            Limit limit1 = new Limit(50, 100);
-            Limit limit2 = new Limit(50, 100);
+        void testEqualsWithOffset() {
+            Limit limit1 = Filters.limit(50, 20);
+            Limit limit2 = new Limit(50, 20);
+            Limit diffCount = Filters.limit(60, 20);
+            Limit diffOffset = Filters.limit(50, 30);
 
             assertEquals(limit1, limit2);
             assertEquals(limit1.hashCode(), limit2.hashCode());
-        }
-
-        @Test
-        void testEqualsWithDifferentClass() {
-            Limit limit = new Limit(10);
-            OrderBy orderBy = new OrderBy("id");
-
-            assertNotEquals(limit, orderBy);
+            assertNotEquals(limit1, diffCount);
+            assertNotEquals(limit1, diffOffset);
         }
 
         @Test
@@ -627,41 +531,6 @@ public class LimitTest extends TestBase {
 
             // These should not be equal as one uses expression and one uses numeric
             assertNotEquals(limit1, limit2);
-        }
-
-        @Test
-        void testEqualsWithNull() {
-            Limit limit = new Limit(10);
-
-            assertNotEquals(limit, null);
-        }
-
-        @Test
-        void testEqualsWithOffset() {
-            Limit limit1 = new Limit(5, 10);
-            Limit limit2 = new Limit(5, 10);
-            Limit limit3 = new Limit(5, 20);
-
-            assertEquals(limit1, limit2);
-            assertNotEquals(limit1, limit3);
-        }
-
-        @Test
-        void testEqualsWithoutExpression() {
-            Limit limit1 = Filters.limit(50, 20);
-            Limit limit2 = Filters.limit(50, 20);
-            Limit limit3 = Filters.limit(60, 20);
-            Limit limit4 = Filters.limit(50, 30);
-
-            assertTrue(limit1.equals(limit2));
-            assertFalse(limit1.equals(limit3));
-            assertFalse(limit1.equals(limit4));
-        }
-
-        @Test
-        void testEqualsWithSameObject() {
-            Limit limit = Filters.limit(10);
-            assertTrue(limit.equals(limit));
         }
 
         @Test
@@ -733,7 +602,7 @@ public class LimitTest extends TestBase {
 
         @Test
         void testNonWhitespaceControlCharsAndNonAsciiDigitsAreRejected() {
-            for (final String bad : java.util.List.of("\u0000LIMIT 10", "LIMIT 10\u0000", "\u0007LIMIT 10", "LIMIT 10\u001B", "\u0661\u0660")) {
+            for (final String bad : List.of("\u0000LIMIT 10", "LIMIT 10\u0000", "\u0007LIMIT 10", "LIMIT 10\u001B", "\u0661\u0660")) {
                 assertThrows(IllegalArgumentException.class, () -> new Limit(bad), bad);
             }
         }

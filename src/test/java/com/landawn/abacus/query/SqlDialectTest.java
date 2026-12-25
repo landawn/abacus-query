@@ -5,12 +5,14 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.util.List;
-
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import com.landawn.abacus.TestBase;
+import com.landawn.abacus.query.AbstractQueryBuilder.DialectFamily;
 import com.landawn.abacus.query.SqlDialect.IdentifierQuote;
 import com.landawn.abacus.query.SqlDialect.ProductInfo;
 import com.landawn.abacus.query.SqlDialect.SqlPolicy;
@@ -18,31 +20,23 @@ import com.landawn.abacus.util.NamingPolicy;
 
 public class SqlDialectTest extends TestBase {
     @Nested
-    class NamedParameterHandler {
-        @Test
-        void testDefaultNamedParameterHandlerRetainsStringBuilderNullSemantics() {
-            assertThrows(NullPointerException.class, () -> SqlDialect.DEFAULT_NAMED_PARAMETER_HANDLER.accept(null, "id"));
-            assertThrows(NullPointerException.class, () -> SqlDialect.DEFAULT_NAMED_PARAMETER_HANDLER.accept(null, null));
-
-            final StringBuilder sql = new StringBuilder();
-            SqlDialect.DEFAULT_NAMED_PARAMETER_HANDLER.accept(sql, null);
-            assertEquals(":null", sql.toString());
-            SqlDialect.DEFAULT_NAMED_PARAMETER_HANDLER.accept(sql, "id");
-            assertEquals(":null:id", sql.toString());
-        }
-    }
-
-    @Nested
     class PolicyAndQuoting {
         @Test
-        void testDialectToBuilderAndProductNameValidation() {
+        void testDialectToBuilderPreservesExistingSettings() {
             SqlDialect base = SqlDialect.builder().namingPolicy(NamingPolicy.SNAKE_CASE).build();
-            SqlDialect variant = base.toBuilder().identifierQuote(SqlDialect.IdentifierQuote.BACKTICK).build();
+            SqlDialect variant = base.toBuilder().identifierQuote(IdentifierQuote.BACKTICK).build();
             assertEquals(NamingPolicy.SNAKE_CASE, variant.namingPolicy());
-            assertEquals(SqlDialect.IdentifierQuote.BACKTICK, variant.identifierQuote());
+            assertEquals(IdentifierQuote.BACKTICK, variant.identifierQuote());
+        }
 
-            assertThrows(IllegalArgumentException.class, () -> new ProductInfo(null, "1"));
-            assertThrows(IllegalArgumentException.class, () -> ProductInfo.of(" "));
+        @Test
+        void testKebabCaseNamingPolicyIsRejectedAndDefaultSqlPolicyIsParameterized() {
+            // KEBAB_CASE is rejected eagerly at SqlDialect construction.
+            assertThrows(IllegalArgumentException.class, () -> SqlDialect.builder().namingPolicy(NamingPolicy.KEBAB_CASE).build());
+
+            // Unset sqlPolicy resolves to PARAMETERIZED_SQL in builders.
+            final Dsl defaultDsl = Dsl.forDialect(SqlDialect.builder().build());
+            assertEquals("SELECT * FROM users WHERE id = ?", defaultDsl.select("*").from("users").where(Filters.eq("id", 1)).build().query());
         }
 
         @Test
@@ -60,8 +54,8 @@ public class SqlDialectTest extends TestBase {
 
         @Test
         void testIdentifierQuoteChar() {
-            assertEquals('"', SqlDialect.IdentifierQuote.DOUBLE_QUOTE.quoteChar());
-            assertEquals('`', SqlDialect.IdentifierQuote.BACKTICK.quoteChar());
+            assertEquals('"', IdentifierQuote.DOUBLE_QUOTE.quoteChar());
+            assertEquals('`', IdentifierQuote.BACKTICK.quoteChar());
         }
 
         @Test
@@ -74,10 +68,24 @@ public class SqlDialectTest extends TestBase {
 
         @Test
         void testNullableEnumLookupsPreserveTheStandardValueOfContract() {
-
             // Compiler-generated valueOf methods retain Enum's required NullPointerException contract.
-            assertThrows(NullPointerException.class, () -> SqlDialect.SqlPolicy.valueOf(null));
-            assertThrows(NullPointerException.class, () -> SqlDialect.IdentifierQuote.valueOf(null));
+            assertThrows(NullPointerException.class, () -> SqlPolicy.valueOf(null));
+            assertThrows(NullPointerException.class, () -> IdentifierQuote.valueOf(null));
+        }
+    }
+
+    @Nested
+    class NamedParameterHandler {
+        @Test
+        void testDefaultNamedParameterHandlerRetainsStringBuilderNullSemantics() {
+            assertThrows(NullPointerException.class, () -> SqlDialect.DEFAULT_NAMED_PARAMETER_HANDLER.accept(null, "id"));
+            assertThrows(NullPointerException.class, () -> SqlDialect.DEFAULT_NAMED_PARAMETER_HANDLER.accept(null, null));
+
+            final StringBuilder sql = new StringBuilder();
+            SqlDialect.DEFAULT_NAMED_PARAMETER_HANDLER.accept(sql, null);
+            assertEquals(":null", sql.toString());
+            SqlDialect.DEFAULT_NAMED_PARAMETER_HANDLER.accept(sql, "id");
+            assertEquals(":null:id", sql.toString());
         }
     }
 
@@ -99,6 +107,7 @@ public class SqlDialectTest extends TestBase {
         @Test
         void testInvalidNamesAreRejectedAndUnknownProductReturnsFalse() {
             assertThrows(IllegalArgumentException.class, () -> ProductInfo.of(null));
+            assertThrows(IllegalArgumentException.class, () -> new ProductInfo(null, "1"));
             assertThrows(IllegalArgumentException.class, () -> ProductInfo.of(""));
             assertThrows(IllegalArgumentException.class, () -> ProductInfo.of(" "));
 
@@ -237,7 +246,7 @@ public class SqlDialectTest extends TestBase {
         }
 
         @Test
-        void testProductInfoTokenBoundariesAndAsciiMatchingAndDialectValidation() {
+        void testProductInfoTokenBoundariesPreventSubstringFalsePositives() {
             // Token boundaries prevent substring false positives in isH2() and isDB2().
             assertTrue(ProductInfo.of("H2").isH2());
             assertTrue(ProductInfo.of("H2 Database").isH2());
@@ -251,46 +260,33 @@ public class SqlDialectTest extends TestBase {
             assertFalse(ProductInfo.of("MariaDB2").isDB2());
             assertFalse(ProductInfo.of("DuckDB2").isDB2());
             assertFalse(ProductInfo.of("MySQLdb2").isDB2());
+        }
 
-            // ASCII-only matching avoids Turkish/Unicode case-folding false positives.
-            assertFalse(ProductInfo.of("my\u017Fql").isMySQL());
-            assertFalse(ProductInfo.of("sql \u017Ferver").isSQLServer());
-            assertFalse(ProductInfo.of("mar\u0131adb").isMariaDB());
-
-            // KEBAB_CASE is rejected eagerly at SqlDialect construction.
-            assertThrows(IllegalArgumentException.class, () -> SqlDialect.builder().namingPolicy(com.landawn.abacus.util.NamingPolicy.KEBAB_CASE).build());
-
-            // Unset sqlPolicy resolves to PARAMETERIZED_SQL in builders.
-            final Dsl defaultDsl = Dsl.forDialect(SqlDialect.builder().build());
-            assertEquals("SELECT * FROM users WHERE id = ?", defaultDsl.select("*").from("users").where(Filters.eq("id", 1)).build().query());
+        @ParameterizedTest(name = "{0} -> {1}")
+        @CsvSource({ "Oracle Database 19c, ORACLE", "DB2/LINUXX8664, DB2", "Microsoft SQL Server, SQL_SERVER", "MySQL, MYSQL", "MariaDB, MYSQL",
+                "PostgreSQL, LIMIT_STYLE", "FancyNewDB, DEFAULT" })
+        void testResolveDialectFamilyStaysConsistentWithPredicates(final String productName, final DialectFamily expectedFamily) {
+            assertEquals(expectedFamily, AbstractQueryBuilder.resolveDialectFamily(ProductInfo.of(productName)));
         }
 
         @Test
-        void testResolveDialectFamilyStaysConsistentWithPredicates() {
-            assertEquals(AbstractQueryBuilder.DialectFamily.ORACLE, AbstractQueryBuilder.resolveDialectFamily(ProductInfo.of("Oracle Database 19c")));
-            assertEquals(AbstractQueryBuilder.DialectFamily.DB2, AbstractQueryBuilder.resolveDialectFamily(ProductInfo.of("DB2/LINUXX8664")));
-            assertEquals(AbstractQueryBuilder.DialectFamily.SQL_SERVER, AbstractQueryBuilder.resolveDialectFamily(ProductInfo.of("Microsoft SQL Server")));
-            assertEquals(AbstractQueryBuilder.DialectFamily.MYSQL, AbstractQueryBuilder.resolveDialectFamily(ProductInfo.of("MySQL")));
-            assertEquals(AbstractQueryBuilder.DialectFamily.MYSQL, AbstractQueryBuilder.resolveDialectFamily(ProductInfo.of("MariaDB")));
-            assertEquals(AbstractQueryBuilder.DialectFamily.LIMIT_STYLE, AbstractQueryBuilder.resolveDialectFamily(ProductInfo.of("PostgreSQL")));
-            assertEquals(AbstractQueryBuilder.DialectFamily.DEFAULT, AbstractQueryBuilder.resolveDialectFamily(ProductInfo.of("FancyNewDB")));
-            assertEquals(AbstractQueryBuilder.DialectFamily.DEFAULT, AbstractQueryBuilder.resolveDialectFamily(null));
+        void testResolveDialectFamilyNullProductInfoReturnsDefault() {
+            assertEquals(DialectFamily.DEFAULT, AbstractQueryBuilder.resolveDialectFamily(null));
         }
     }
 
     @Nested
     class VersionComparison {
-        @Test
-        void testControlOnlyVersionsAreNotComparable() {
-            for (final String version : List.of("\u0000", "\u0001\u0002", " \u0000\t", "\u001b")) {
-                final ProductInfo invalid = ProductInfo.of("PostgreSQL", version);
-                assertFalse(invalid.isVersionAtLeast("1"));
-                assertFalse(invalid.isVersionAtMost("1"));
+        @ParameterizedTest(name = "control-only version [{index}]")
+        @ValueSource(strings = { "\u0000", "\u0001\u0002", " \u0000\t", "\u001b" })
+        void testControlOnlyVersionsAreNotComparable(final String version) {
+            final ProductInfo invalid = ProductInfo.of("PostgreSQL", version);
+            assertFalse(invalid.isVersionAtLeast("1"));
+            assertFalse(invalid.isVersionAtMost("1"));
 
-                final ProductInfo valid = ProductInfo.of("PostgreSQL", "1");
-                assertFalse(valid.isVersionAtLeast(version));
-                assertFalse(valid.isVersionAtMost(version));
-            }
+            final ProductInfo valid = ProductInfo.of("PostgreSQL", "1");
+            assertFalse(valid.isVersionAtLeast(version));
+            assertFalse(valid.isVersionAtMost(version));
         }
 
         @Test

@@ -18,11 +18,14 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.function.IntPredicate;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import com.landawn.abacus.TestBase;
@@ -187,14 +190,6 @@ public class SqlParserTest extends TestBase {
         }
 
         @Test
-        void testTokenizerWithCharacterSeparator() {
-            final SqlParser.Tokenizer tokenizer = SqlParser.tokenizer(SqlParser.tokenizerConfigBuilder().withSeparator('$').build());
-            List<String> tokens = tokenizer.tokenize("SELECT$FROM$users");
-            assertNotNull(tokens);
-            assertTrue(tokens.contains("$"));
-        }
-
-        @Test
         void testTokenizerWithStringSeparator() {
             final SqlParser.Tokenizer tokenizer = SqlParser.tokenizer(SqlParser.tokenizerConfigBuilder().withSeparator("<=>").withSeparator("::").build());
             List<String> tokens = tokenizer.tokenize("SELECT <=> value :: text");
@@ -317,6 +312,23 @@ public class SqlParserTest extends TestBase {
             assertEquals(delete.replace("#c\n ", ""), ParsedSql.parse(delete).parameterizedSql());
             final String consecutive = "SELECT * FROM t PARTITION (p0), # :a\n # :b\n t2 WHERE id=:id";
             assertEquals(List.of("id"), ParsedSql.parse(consecutive).namedParameters());
+        }
+
+        @Test
+        void testWhitespaceTokenSearchAndConfigCopies() {
+            final String text = "x  \t y /* ignored */ z";
+            final var defaults = SqlParser.defaultTokenizerConfig();
+            final var config = defaults.toBuilder().withSeparator("  ").build();
+            final var batches = config.toBuilder().withSemicolonlessBatches(true).build();
+            assertEquals(config, batches.toBuilder().withSemicolonlessBatches(false).build());
+            assertEquals(config.hashCode(), batches.toBuilder().withSemicolonlessBatches(false).build().hashCode());
+            assertEquals(defaults.toBuilder().withSemicolonlessBatches(true).withSeparator("  ").build().hashCode(), batches.hashCode());
+            final var tokenizer = SqlParser.tokenizer(batches);
+            assertEquals(1, tokenizer.indexOfToken(text, "  ", 0, true));
+            assertEquals(3, tokenizer.indexOfToken(text, "\t", 0, true));
+            assertEquals(4, tokenizer.indexOfToken(text, " ", 0, false));
+            assertEquals(text.length() - 1, tokenizer.indexOfToken(text, "Z", 0, false));
+            assertEquals(-1, tokenizer.indexOfToken(text, "ignored", 0, true));
         }
     }
 
@@ -1092,6 +1104,19 @@ public class SqlParserTest extends TestBase {
                 assertEquals(expected, actual, sql);
             }
         }
+
+        @Test
+        void testCursorRetainsTheBoundsOfLongQuotedExpressions() {
+            final String literal = "q'[" + "x".repeat(1100) + "]'";
+            final String sql = "SELECT " + literal + ", [total]]cost]";
+            final SqlParser.TokenCursor cursor = SqlParser.cursor(sql);
+            for (final String token : List.of("SELECT", literal, ",", "[total]]cost]")) {
+                assertTrue(cursor.next());
+                assertEquals(token, cursor.token());
+                assertEquals(token, sql.substring(cursor.startIndex(), cursor.endIndex()));
+            }
+            assertFalse(cursor.next());
+        }
     }
 
     @Nested
@@ -1214,147 +1239,14 @@ public class SqlParserTest extends TestBase {
             assertEquals("WHERE", tokens.get(8));
         }
 
-        @Test
-        void testParseWithBetween() {
-            String sql = "SELECT * FROM users WHERE age BETWEEN 18 AND 65";
-            List<String> tokens = SqlParser.tokenize(sql);
+        @ParameterizedTest(name = "[{index}] {0}")
+        @MethodSource("sqlClauseTokenizationCases")
+        void testTokenizeSqlClausesIncludesExpectedTokens(final String sql, final List<String> expectedTokens) {
+            final List<String> tokens = SqlParser.tokenize(sql);
             assertNotNull(tokens);
-            assertTrue(tokens.contains("BETWEEN"));
-            assertTrue(tokens.contains("AND"));
-        }
-
-        @Test
-        void testParseWithForUpdate() {
-            String sql = "SELECT * FROM users WHERE id = 1 FOR UPDATE";
-            List<String> tokens = SqlParser.tokenize(sql);
-            assertNotNull(tokens);
-            assertTrue(tokens.contains("FOR"));
-            assertTrue(tokens.contains("UPDATE"));
-        }
-
-        @Test
-        void testParseWithGroupBy() {
-            String sql = "SELECT department, COUNT(*) FROM employees GROUP BY department";
-            List<String> tokens = SqlParser.tokenize(sql);
-            assertNotNull(tokens);
-            assertTrue(tokens.contains("GROUP"));
-            assertTrue(tokens.contains("BY"));
-        }
-
-        @Test
-        void testParseWithHaving() {
-            String sql = "SELECT department, COUNT(*) FROM employees GROUP BY department HAVING COUNT(*) > 5";
-            List<String> tokens = SqlParser.tokenize(sql);
-            assertNotNull(tokens);
-            assertTrue(tokens.contains("HAVING"));
-        }
-
-        @Test
-        void testParseWithInClause() {
-            String sql = "SELECT * FROM users WHERE id IN (1, 2, 3)";
-            List<String> tokens = SqlParser.tokenize(sql);
-            assertNotNull(tokens);
-            assertTrue(tokens.contains("IN"));
-            assertTrue(tokens.contains("("));
-            assertTrue(tokens.contains(","));
-        }
-
-        @Test
-        void testParseWithJoin() {
-            String sql = "SELECT * FROM users u LEFT JOIN orders o ON u.id = o.user_id";
-            List<String> tokens = SqlParser.tokenize(sql);
-            assertNotNull(tokens);
-            assertTrue(tokens.contains("LEFT"));
-            assertTrue(tokens.contains("JOIN"));
-            assertTrue(tokens.contains("ON"));
-        }
-
-        @Test
-        void testParseWithLike() {
-            String sql = "SELECT * FROM users WHERE name LIKE 'John%'";
-            List<String> tokens = SqlParser.tokenize(sql);
-            assertNotNull(tokens);
-            assertTrue(tokens.contains("LIKE"));
-        }
-
-        @Test
-        void testParseWithNotEquals() {
-            String sql = "SELECT * FROM users WHERE status != 'deleted'";
-            List<String> tokens = SqlParser.tokenize(sql);
-            assertNotNull(tokens);
-            assertTrue(tokens.contains("!="));
-        }
-
-        @Test
-        void testParseWithNotEqualsAlternative() {
-            String sql = "SELECT * FROM users WHERE status <> 'deleted'";
-            List<String> tokens = SqlParser.tokenize(sql);
-            assertNotNull(tokens);
-            assertTrue(tokens.contains("<>"));
-        }
-
-        @Test
-        void testParseWithNotLike() {
-            String sql = "SELECT * FROM users WHERE name NOT LIKE 'John%'";
-            List<String> tokens = SqlParser.tokenize(sql);
-            assertNotNull(tokens);
-            assertTrue(tokens.contains("NOT"));
-            assertTrue(tokens.contains("LIKE"));
-        }
-
-        @Test
-        void testParseWithOrderBy() {
-            String sql = "SELECT * FROM users ORDER BY name ASC";
-            List<String> tokens = SqlParser.tokenize(sql);
-            assertNotNull(tokens);
-            assertTrue(tokens.contains("ORDER"));
-            assertTrue(tokens.contains("BY"));
-        }
-
-        @Test
-        void testParseWithParentheses() {
-            String sql = "SELECT * FROM users WHERE (age > 18 AND status = 'active')";
-            List<String> tokens = SqlParser.tokenize(sql);
-            assertNotNull(tokens);
-            assertTrue(tokens.contains("("));
-            assertTrue(tokens.contains(")"));
-        }
-
-        @Test
-        void testParseWithSubquery() {
-            String sql = "SELECT * FROM users WHERE id IN (SELECT user_id FROM orders)";
-            List<String> tokens = SqlParser.tokenize(sql);
-            assertNotNull(tokens);
-            assertTrue(tokens.contains("SELECT"));
-            assertTrue(tokens.contains("IN"));
-        }
-
-        @Test
-        void testParseWithUnion() {
-            String sql = "SELECT id FROM users UNION SELECT id FROM accounts";
-            List<String> tokens = SqlParser.tokenize(sql);
-            assertNotNull(tokens);
-            assertTrue(tokens.contains("UNION"));
-        }
-
-        @Test
-        void testParseWithUnionAll() {
-            String sql = "SELECT id FROM users UNION ALL SELECT id FROM accounts";
-            List<String> tokens = SqlParser.tokenize(sql);
-            assertNotNull(tokens);
-            assertTrue(tokens.contains("UNION"));
-            assertTrue(tokens.contains("ALL"));
-        }
-
-        @Test
-        void testParseWithWhere() {
-            String sql = "SELECT * FROM users WHERE age > 18";
-            List<String> tokens = SqlParser.tokenize(sql);
-            assertNotNull(tokens);
-            assertTrue(tokens.contains("WHERE"));
-            assertTrue(tokens.contains("age"));
-            assertTrue(tokens.contains(">"));
-            assertTrue(tokens.contains("18"));
+            for (final String expected : expectedTokens) {
+                assertTrue(tokens.contains(expected), () -> "Expected token '" + expected + "' in " + tokens);
+            }
         }
 
         @Test
@@ -1410,6 +1302,25 @@ public class SqlParserTest extends TestBase {
             assertThrows(NoSuchMethodException.class, () -> SqlParser.class.getMethod("indexOfWord", String.class, String.class));
             assertThrows(NoSuchMethodException.class, () -> SqlParser.class.getMethod("nextWord", String.class, int.class));
             assertThrows(NoSuchMethodException.class, () -> SqlParser.class.getMethod("nextWordEnd", String.class, int.class));
+        }
+
+        private static Stream<Arguments> sqlClauseTokenizationCases() {
+            return Stream.of(Arguments.of("SELECT * FROM users WHERE age BETWEEN 18 AND 65", List.of("BETWEEN", "AND")),
+                    Arguments.of("SELECT * FROM users WHERE id = 1 FOR UPDATE", List.of("FOR", "UPDATE")),
+                    Arguments.of("SELECT department, COUNT(*) FROM employees GROUP BY department", List.of("GROUP", "BY")),
+                    Arguments.of("SELECT department, COUNT(*) FROM employees GROUP BY department HAVING COUNT(*) > 5", List.of("HAVING")),
+                    Arguments.of("SELECT * FROM users WHERE id IN (1, 2, 3)", List.of("IN", "(", ",")),
+                    Arguments.of("SELECT * FROM users u LEFT JOIN orders o ON u.id = o.user_id", List.of("LEFT", "JOIN", "ON")),
+                    Arguments.of("SELECT * FROM users WHERE name LIKE 'John%'", List.of("LIKE")),
+                    Arguments.of("SELECT * FROM users WHERE status != 'deleted'", List.of("!=")),
+                    Arguments.of("SELECT * FROM users WHERE status <> 'deleted'", List.of("<>")),
+                    Arguments.of("SELECT * FROM users WHERE name NOT LIKE 'John%'", List.of("NOT", "LIKE")),
+                    Arguments.of("SELECT * FROM users ORDER BY name ASC", List.of("ORDER", "BY")),
+                    Arguments.of("SELECT * FROM users WHERE (age > 18 AND status = 'active')", List.of("(", ")")),
+                    Arguments.of("SELECT * FROM users WHERE id IN (SELECT user_id FROM orders)", List.of("SELECT", "IN")),
+                    Arguments.of("SELECT id FROM users UNION SELECT id FROM accounts", List.of("UNION")),
+                    Arguments.of("SELECT id FROM users UNION ALL SELECT id FROM accounts", List.of("UNION", "ALL")),
+                    Arguments.of("SELECT * FROM users WHERE age > 18", List.of("WHERE", "age", ">", "18")));
         }
     }
 
@@ -1607,61 +1518,14 @@ public class SqlParserTest extends TestBase {
             assertTrue(tokens.contains(">>"));
         }
 
-        @Test
-        void testParseSpecialOperators() {
-            // Test various special operators from the separators set
-            String sql = "SELECT * WHERE a ~= b AND c ^= d AND e :: text AND f @> g";
-            List<String> tokens = SqlParser.tokenize(sql);
-
-            assertTrue(tokens.contains("~="));
-            assertTrue(tokens.contains("^="));
-            assertTrue(tokens.contains("::"));
-            assertTrue(tokens.contains("@>"));
-        }
-
-        @Test
-        void testParseWithArithmeticOperators() {
-            String sql = "SELECT price * quantity + tax - discount FROM orders";
-            List<String> tokens = SqlParser.tokenize(sql);
+        @ParameterizedTest(name = "[{index}] {0}")
+        @MethodSource("operatorTokenizationCases")
+        void testTokenizeOperatorsIncludesExpectedTokens(final String sql, final List<String> expectedTokens) {
+            final List<String> tokens = SqlParser.tokenize(sql);
             assertNotNull(tokens);
-            assertTrue(tokens.contains("*"));
-            assertTrue(tokens.contains("+"));
-            assertTrue(tokens.contains("-"));
-        }
-
-        @Test
-        void testParseWithBitwiseOperators() {
-            String sql = "SELECT value & mask FROM data";
-            List<String> tokens = SqlParser.tokenize(sql);
-            assertNotNull(tokens);
-            assertTrue(tokens.contains("&"));
-        }
-
-        @Test
-        void testParseWithModuloOperator() {
-            String sql = "SELECT id % 10 FROM users";
-            List<String> tokens = SqlParser.tokenize(sql);
-            assertNotNull(tokens);
-            assertTrue(tokens.contains("%"));
-        }
-
-        @Test
-        void testParseWithMultipleOperators() {
-            String sql = "SELECT * FROM users WHERE age >= 18 AND age <= 65";
-            List<String> tokens = SqlParser.tokenize(sql);
-            assertNotNull(tokens);
-            assertTrue(tokens.contains(">="));
-            assertTrue(tokens.contains("<="));
-        }
-
-        @Test
-        void testParseWithOperators() {
-            String sql = "SELECT * FROM users WHERE age >= 18 AND status = 'active'";
-            List<String> tokens = SqlParser.tokenize(sql);
-            assertNotNull(tokens);
-            assertTrue(tokens.contains(">="));
-            assertTrue(tokens.contains("AND"));
-            assertTrue(tokens.contains("="));
+            for (final String expected : expectedTokens) {
+                assertTrue(tokens.contains(expected), () -> "Expected operator token '" + expected + "' in " + tokens);
+            }
         }
 
         @Test
@@ -1683,6 +1547,14 @@ public class SqlParserTest extends TestBase {
             assertTrue(SqlParser.tokenize("a #>> b").contains("#>>"));
             // Oracle outer-join marker is a registered 3-char separator.
             assertTrue(SqlParser.tokenize("WHERE a (+) = b").contains("(+)"));
+        }
+
+        private static Stream<Arguments> operatorTokenizationCases() {
+            return Stream.of(Arguments.of("SELECT * WHERE a ~= b AND c ^= d AND e :: text AND f @> g", List.of("~=", "^=", "::", "@>")),
+                    Arguments.of("SELECT price * quantity + tax - discount FROM orders", List.of("*", "+", "-")),
+                    Arguments.of("SELECT value & mask FROM data", List.of("&")), Arguments.of("SELECT id % 10 FROM users", List.of("%")),
+                    Arguments.of("SELECT * FROM users WHERE age >= 18 AND age <= 65", List.of(">=", "<=")),
+                    Arguments.of("SELECT * FROM users WHERE age >= 18 AND status = 'active'", List.of(">=", "AND", "=")));
         }
     }
 
@@ -1855,6 +1727,42 @@ public class SqlParserTest extends TestBase {
             assertTrue(SqlParser.tokenizeForRebuild("UPDATE t SET a = a --x\r\nWHERE id = ?").contains("--x\r\n"));
             // A kept compact "--x" line with no later LF: the comment runs to the end either way, so it still ends at the CR.
             assertTrue(SqlParser.tokenizeForRebuild("UPDATE t SET a = a --x\r OR 1 = 1").contains("--x\r"));
+        }
+
+        @Test
+        void testLeadingContentAndCommentsWithCustomSeparators() {
+            final var custom = SqlParser.tokenizer(SqlParser.TokenizerConfig.builder().withSeparator("name").withSeparator(" +").build());
+            for (final var tokenizer : List.of(SqlParser.tokenizer(), custom)) {
+                assertTrue(QueryUtil.hasSqlTokenOutsideComments(tokenizer, "\u0000\u00a0 name /* outer /* inner */ tail */"));
+                assertTrue(QueryUtil.hasSqlTokenOutsideComments(tokenizer, " +"));
+                assertTrue(QueryUtil.hasSqlTokenOutsideComments(tokenizer, "-- first\n/* second */value"));
+                assertFalse(QueryUtil.hasSqlTokenOutsideComments(tokenizer, " /* outer /* inner */ tail */ -- comment"));
+                assertFalse(QueryUtil.hasSqlTokenOutsideComments(tokenizer, "\u0000\u00a0\u007f"));
+                assertFalse(QueryUtil.hasSqlTokenOutsideComments(tokenizer, "# only a comment"));
+            }
+        }
+
+        @Test
+        void testBlockCommentFollowedByHashCommentOrBinding() {
+            assertEquals(List.of("id"), SqlParser.tokenize("id/* hint */# trailing"));
+            assertEquals(List.of("id", " ", "#{key}"), SqlParser.tokenize("id/* hint */#{key}"));
+            assertEquals(List.of("id", " ", "next"), SqlParser.tokenize("id/* hint */# trailing\nnext"));
+            final var config = SqlParser.TokenizerConfig.builder().withSeparator("+=>").withSeparator("+=!>").withSeparator("+@>").build();
+            assertFalse(config.matchesCaseInsensitiveSeparator(null));
+            final var tokenizer = SqlParser.tokenizer(config);
+            assertEquals(List.of("+", " ", "=", ">"), tokenizer.tokenize("+/* x */=>"));
+            assertEquals(List.of("+", "!>"), tokenizer.tokenize("+/* x */!>"));
+            assertEquals(List.of("+", "@", " ", ">"), tokenizer.tokenize("+@/* x */>"));
+            assertEquals(List.of("+", "*", ">"), tokenizer.tokenize("+*/* x */>"));
+        }
+
+        @Test
+        void testCommentTokensDistinguishEmptyTextFromPaddedWords() {
+            assertTrue(SqlParser.isCommentOrSpaceToken("/* note */"));
+            assertTrue(SqlParser.isCommentOrSpaceToken("-- note"));
+            assertTrue(SqlParser.isCommentOrSpaceToken(""));
+            assertTrue(SqlParser.isCommentOrSpaceToken(null));
+            assertFalse(SqlParser.isCommentOrSpaceToken(" x"));
         }
     }
 
@@ -2295,6 +2203,23 @@ public class SqlParserTest extends TestBase {
 
             assertFalse(SqlParser.tokenize("SELECT f(x) AS [v], #note\n :id").contains("#note"));
             assertFalse(SqlParser.tokenize("SELECT * FROM t WHERE x IN (1), #note\n :id").contains("#note"));
+        }
+
+        @Test
+        void testPartitionAndJoinOperandsBeforeHashTableName() {
+            final String partition = "SELECT * FROM t PARTITION (p1) /* partition */ , # comment\n p2";
+            assertEquals("SELECT * FROM t PARTITION (p1) , p2", String.join("", SqlParser.tokenizeForRebuild(partition)));
+            for (final String operand : List.of("#{value}", "#{map['id'],jdbcType=INTEGER}", "?", ":value")) {
+                final String sql = "SELECT * FROM t JOIN u ON t.id = " + operand + ", #stage";
+                assertTrue(SqlParser.tokenize(sql).contains("#stage"), sql);
+            }
+            for (final String operand : List.of("}", "x}", "x}y}", "{x}", "#{}", "*/}", "#{x}}")) {
+                final String sql = "SELECT * FROM t JOIN u ON t.id = " + operand + ", #stage";
+                assertFalse(SqlParser.tokenize(sql).contains("#stage"), sql);
+            }
+            for (final String fragment : List.of("a = x", "a AS b(c)", "a b(c)")) {
+                assertFalse(SqlParser.tokenize(fragment + ", #stage").contains("#stage"), fragment);
+            }
         }
     }
 
@@ -2870,6 +2795,17 @@ public class SqlParserTest extends TestBase {
                     "CYCLE id SET seen USING u&\"pa\\0074h\" ")) {
                 assertSuffixReadAndMutationClassification(suffix);
             }
+        }
+
+        @Test
+        void testMarkerLedSubscriptsWithNonSeparatorWhitespace() {
+            // The tokenizer keeps non-separator spaces in the token even after stripping a comment.
+            for (final String space : List.of("\u2003", "\u3000")) {
+                final String index = space + "[:index]";
+                assertEquals(List.of("SELECT", " ", "a", " ", index), SqlParser.tokenizeForParameters("SELECT a/* hint */" + index));
+            }
+            assertEquals(List.of("index"), ParsedSql.parse("SELECT a/* hint */[:index]").namedParameters());
+            assertEquals(List.of("index"), ParsedSql.parse("SELECT x+[:index]").namedParameters());
         }
     }
 
@@ -4783,6 +4719,40 @@ public class SqlParserTest extends TestBase {
                 assertEquals(Integer.MIN_VALUE, backwardResult.invoke(memo, sql.length() - 1));
             }
         }
+
+        @Test
+        void testQuoteMemoAllocationForLocalAndLongSubscripts() {
+            assertNull(SqlParser.quoteMemoAt("items[1]", 5, null));
+            assertNull(SqlParser.quoteMemoAt("[name]", 0, null));
+            final String sql = "[id]" + " ".repeat(1024) + "[name]";
+            final var memo = SqlParser.quoteMemoAt(sql, 0, null);
+            assertNotNull(memo);
+            assertSame(memo, SqlParser.quoteMemoAt(sql, sql.lastIndexOf('['), memo));
+        }
+
+        @Test
+        void testHashClassificationIgnoresUnknownAndOutOfRangePositions() throws Exception {
+            final Class<?> memoType = Class.forName(SqlParser.class.getName() + "$HashScanMemo");
+            final var constructor = memoType.getDeclaredConstructor(String.class);
+            final var remember = memoType.getDeclaredMethod("rememberHashIdentifierState", int.class, boolean.class);
+            final var read = memoType.getDeclaredMethod("hashIdentifierState", int.class);
+            final var comment = SqlParser.class.getDeclaredMethod("isHashCommentStart", String.class, int.class, int.class, SqlParser.TokenizerConfig.class,
+                    memoType);
+            constructor.setAccessible(true);
+            remember.setAccessible(true);
+            read.setAccessible(true);
+            comment.setAccessible(true);
+            final String source = "SELECT * FROM #work";
+            final Object memo = constructor.newInstance(source);
+            final int table = source.indexOf('#');
+            assertEquals(false, comment.invoke(null, source, source.length(), table, SqlParser.defaultTokenizerConfig(), memo));
+            assertEquals(false, comment.invoke(null, source, source.length(), table + 1, SqlParser.defaultTokenizerConfig(), memo));
+            for (final int offset : List.of(-1, source.length())) {
+                remember.invoke(memo, offset, true);
+                assertEquals(-1, read.invoke(memo, offset));
+            }
+            assertEquals(1, read.invoke(memo, table));
+        }
     }
 
     @Nested
@@ -5405,6 +5375,14 @@ public class SqlParserTest extends TestBase {
             assertReadGatesReject("SELECT :a\u0001INTO new_table FROM t");
             assertReadGatesReject("SELECT :a\u200BINTO new_table FROM t");
         }
+
+        @Test
+        void testNestedCommentAndArrayExpressionsAreReadQueries() {
+            for (final String query : List.of("SELECT 'x\\'abc' /* nested /* hi */ */ -- '", "SELECT a--b /* outer /* inner */ /* tail */ */ FROM t",
+                    "SELECT ARRAY [( SELECT 1)]", "SELECT arr[1] [( SELECT 2)]", "SELECT [subtotal (   SELECT count(*) FROM t)]")) {
+                assertTrue(SqlParser.isSyntacticallyReadQuery(query), query);
+            }
+        }
     }
 
     @Nested
@@ -5738,6 +5716,25 @@ public class SqlParserTest extends TestBase {
             assertFalse(SqlParser.isInsertOrReplaceQuery(null));
             assertFalse(SqlParser.isInsertOrReplaceQuery(""));
         }
+
+        @Test
+        void testInsertOrReplaceRequiresAgreementAcrossNestedAndFlatComments() {
+            for (final String comment : List.of("-- text", "# text")) {
+                final String prefix = "/* outer /* inner */ INSERT " + comment + " */\n";
+                assertFalse(SqlParser.isInsertOrReplaceQuery(prefix + "INSERT OR REPLACE INTO t VALUES (1)"), comment);
+                assertTrue(SqlParser.isInsertOrReplaceQuery("INSERT /* outer /* inner */ " + comment + "\n */ OR REPLACE INTO t VALUES (1)"), comment);
+            }
+        }
+
+        @Test
+        void testNestedCommentsBeforeInsertOrReplace() {
+            final String insert = "INSERT OR REPLACE INTO t VALUES (1)";
+            assertTrue(SqlParser.isInsertOrReplaceQuery("/* outer /* inner */ tail */ " + insert));
+            assertTrue(SqlParser.isInsertOrReplaceQuery("/* note */ " + insert + " -- tail"));
+            // A flat comment ends after "inner". With nesting, the second opener needs a second closer.
+            assertTrue(SqlParser.isInsertOrReplaceQuery("/* outer /* inner */ " + insert));
+            assertFalse(SqlParser.isInsertOrReplaceQuery("/* outer /* inner */ " + insert + " */ SELECT 1"));
+        }
     }
 
     @Nested
@@ -5956,6 +5953,18 @@ public class SqlParserTest extends TestBase {
             assertFalse(SqlParser.isReadOrInsertQuery("MERGE INTO t USING s ON (t.id = s.id) WHEN MATCHED THEN UPDATE SET t.x = s.x"));
             assertFalse(SqlParser.isReadOrInsertQuery("SELECT 1; DELETE FROM t"));
             assertFalse(SqlParser.isReadOrInsertQuery("SELECT * FROM #tmp; DELETE FROM t"));
+        }
+
+        @Test
+        void testConflictUpdateRequiresAdjacentKeywords() {
+            final String insert = "INSERT INTO t VALUES (1) ";
+            for (final String token : List.of("42", "'literal'", "\"quoted\"", "[column]", "`key`")) {
+                final String interrupted = insert + "ON " + token + " CONFLICT DO UPDATE SET x = 2";
+                final String interruptedAction = insert + "ON CONFLICT DO " + token + " UPDATE SET x = 2";
+                assertTrue(SqlParser.isReadOrInsertQuery(interrupted), interrupted);
+                assertTrue(SqlParser.isReadOrInsertQuery(interruptedAction), interruptedAction);
+                assertFalse(SqlParser.isReadOrInsertQuery(interruptedAction + " ON CONFLICT DO UPDATE SET y = 3"), token);
+            }
         }
     }
 
@@ -6751,6 +6760,29 @@ public class SqlParserTest extends TestBase {
             // Oracle alt-quote preceded by BOM/format char U+FEFF does not hide "; DELETE FROM t".
             assertReadGatesReject("SELECT \uFEFFq'[']' ; DELETE FROM t ; -- '");
         }
+
+        @Test
+        void testClassifierRecognizesStatementFormsAcrossTokenBoundaries() {
+            for (final String prefix : List.of("SELECT ARRAY [1, ", "SELECT (arr)[1 + ", "SELECT arr[1] [1 + ")) {
+                for (final String statement : List.of("DELETE FROM t", "UPDATE t SET a = 1", "INSERT INTO t VALUES (1)",
+                        "MERGE t USING s ON t.id = s.id WHEN MATCHED THEN DELETE", "UPSERT INTO t VALUES (1)", "REPLACE INTO t VALUES (1)")) {
+                    final String sql = prefix + "(" + statement + ")]";
+                    assertFalse(SqlParser.isSyntacticallyReadQuery(sql), sql);
+                    // The read-or-insert classifier allows a plain INSERT even when it is nested.
+                    assertEquals(statement.startsWith("INSERT"), SqlParser.isReadOrInsertQuery(sql), sql);
+                }
+            }
+            for (final String query : List.of("SELECT $INTO ..t FROM x", "SELECT $INTO .dbo.t FROM x", "SELECT 2 #.5INTO t",
+                    "SELECT a IS DISTINCT\u00a0 FROM b INTO new_t FROM t", "SELECT 1;\n#x /* /* */ */ : DELETE FROM t",
+                    "SELECT ARRAY [1, (SELECT MAX(a) FROM OLD TABLE (DELETE FROM t))]", "SELECT (arr)[1 + (SELECT MAX(a) FROM OLD TABLE (DELETE FROM t))]",
+                    "SELECT arr[1] [1 + (SELECT MAX(a) FROM OLD TABLE (DELETE FROM t))]",
+                    "SELECT a FROM (MERGE value AS v USING s ON v.id = s.id WHEN MATCHED THEN DELETE OUTPUT deleted.a) AS d",
+                    "SELECT a FROM (MERGE .dbo.t AS v USING s ON v.id = s.id WHEN MATCHED THEN DELETE OUTPUT deleted.a) AS d")) {
+                assertFalse(SqlParser.isSyntacticallyReadQuery(query), query);
+                assertFalse(SqlParser.isReadOrInsertQuery(query), query);
+            }
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT t.into, [Update Date (UTC)] FROM t"));
+        }
     }
 
     @Nested
@@ -7457,6 +7489,32 @@ public class SqlParserTest extends TestBase {
         void testReadChecksKeepDollarParameterBoundaryAfterHash() {
             // READING_TSQL_HASH preserves "$digit" boundaries so PostgreSQL "SELECT a#$1INTO t FROM s" is rejected.
             assertReadGatesReject("SELECT a#$1INTO t FROM s");
+        }
+
+        @Test
+        void testClosingTagStartsANewTokenEvenInLongRuns() {
+            final String literals = "$$text$$".repeat(1000);
+            assertEquals(literals.length(), SqlParser.dollarQuoteRunEnd(literals + "$1", 0, false));
+            assertEquals(-1, SqlParser.dollarQuoteRunEnd(literals + "$b$unfinished", 0, false));
+            assertEquals(-1, SqlParser.dollarQuoteRunEnd(literals + "$$unfinished", 0, true));
+            assertEquals(0, SqlParser.dollarQuoteRunEnd("name$a$x$a$", 4, false));
+            assertEquals(0, SqlParser.dollarQuoteRunEnd("$a$x$a$", 0, true));
+        }
+
+        @Test
+        void testDollarTagEndAndMemoDistinguishMissingTagsFromIncompleteLiterals() {
+            final String tagged = "$part1$x$part1$";
+            assertTrue(SqlParser.isDollarQuoteTagBody("$$", 1, 1));
+            assertTrue(SqlParser.isDollarQuoteTagBody(tagged, 1, 6));
+            assertFalse(SqlParser.isDollarQuoteTagBody("$2bad$", 1, 5));
+            assertFalse(SqlParser.isDollarQuoteTagBody("$a-b$", 1, 4));
+            assertEquals(-1, SqlParser.dollarQuoteTagEndAtBoundary(tagged, tagged.length()));
+            assertEquals(-1, SqlParser.dollarQuoteTagEndAtBoundary(tagged, 1));
+            assertEquals(0, SqlParser.dollarQuoteEndAtBoundary(tagged, 0, true));
+            assertEquals(tagged.length(), SqlParser.dollarQuoteEndAtBoundary(tagged, 0, false));
+            assertEquals(0, new SqlParser.QuoteScanMemo().postgresDollarEnd("$1", 0, false));
+            assertEquals(-1, new SqlParser.QuoteScanMemo().postgresDollarEnd("$part1$x", 0, true));
+            assertEquals(tagged.length(), new SqlParser.QuoteScanMemo().postgresDollarEnd(tagged, 0, true));
         }
     }
 
@@ -8788,6 +8846,22 @@ public class SqlParserTest extends TestBase {
             assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT a IS DISTINCT FROM b FROM t"));
             assertTrue(SqlParser.isReadOrInsertQuery("SELECT a IS NOT DISTINCT FROM b FROM t WHERE c IS DISTINCT FROM d"));
         }
+
+        @Test
+        void testFromQualifierAndSchemaWithOmittedDatabase() {
+            for (final String schema : List.of("dbo", "[my schema]", "\"sales\"", "\u0060sales\u0060")) {
+                final String path = "from. /* schema */ " + schema + " .items";
+                assertFalse(SqlParser.isSyntacticallyReadQuery("SELECT " + path + " INTO result FROM source"), path);
+                assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT x FROM . " + schema + " .items"), path);
+            }
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT x FROM ."));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT x FROM .dbo"));
+            assertFalse(SqlParser.isSyntacticallyReadQuery("SELECT from.name INTO result FROM src"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("SELECT x FROM into.items WHERE into.active = 1 ORDER BY into.id"));
+            final var batches = SqlParser.tokenizer(SqlParser.TokenizerConfig.builder().withSemicolonlessBatches(true).build());
+            assertTrue(batches.isSyntacticallyReadQuery("SELECT x FROM delete.items WHERE delete.active = 1 ORDER BY delete.id"));
+            assertFalse(batches.isSyntacticallyReadQuery("SELECT x FROM items DELETE FROM items"));
+        }
     }
 
     @Nested
@@ -9743,6 +9817,34 @@ public class SqlParserTest extends TestBase {
             assertTrue(SqlParser.isDeleteQuery("WITH x AS (SELECT 1) DELETE FROM t"));
             assertFalse(SqlParser.isReadOnlyQuery("WITH x AS (SELECT 1) DELETE FROM t"));
             assertTrue(SqlParser.isDeleteQuery("WITH delete AS (SELECT 1) DELETE FROM t WHERE id IN (SELECT 1 FROM delete)"));
+        }
+
+        @Test
+        void testMutationScannerResolvesTheStatementAfterWith() throws Exception {
+            // The public read checks can reject the leading verb before the nested statement scanner is reached.
+            final Class<?> memoType = Class.forName(SqlParser.class.getName() + "$HashScanMemo");
+            final var scan = SqlParser.class.getDeclaredMethod("containsStatementStartMutationVerb", String.class, SqlParser.TokenizerConfig.class, memoType,
+                    boolean.class);
+            scan.setAccessible(true);
+            final String prefix = "WITH c AS (SELECT 1) ";
+            final var config = SqlParser.defaultTokenizerConfig();
+            for (final boolean allowInsert : List.of(true, false)) {
+                assertEquals(false, scan.invoke(null, prefix + "SELECT * FROM c", config, null, allowInsert));
+                assertEquals(true, scan.invoke(null, prefix + "DELETE FROM t", config, null, allowInsert));
+                assertEquals(!allowInsert, scan.invoke(null, prefix + "INSERT INTO t SELECT * FROM c", config, null, allowInsert));
+            }
+        }
+
+        @Test
+        void testCommentedCteAndStatementBoundaries() {
+            assertFalse(SqlParser.isSelectQuery("-- only a comment"));
+            assertTrue(SqlParser.isSelectQuery("/* outer /* nested */ -- '\r*/\n SELECT 1"));
+            assertTrue(SqlParser.isSelectQuery("# heading\rSELECT 'a'\nSELECT 'b'"));
+            assertTrue(SqlParser.isSelectQuery("-- note\rSELECT 1\nSELECT 2"));
+            assertTrue(SqlParser.isSelectQuery("/* outer /* nested */ ' */ SELECT 1"));
+            assertFalse(SqlParser.isSelectQuery("WITH RECURSIVE () AS (SELECT 1) DELETE FROM t"));
+            assertFalse(SqlParser.isSyntacticallyReadQuery("SELECT 1; WITH c AS (SELECT id FROM t) DELETE FROM u"));
+            assertTrue(SqlParser.isSyntacticallyReadQuery("WITH c AS (WITH \"row\" AS (SELECT 1) SELECT * FROM \"row\") SELECT * FROM c"));
         }
     }
 

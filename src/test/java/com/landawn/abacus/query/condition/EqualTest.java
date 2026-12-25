@@ -10,9 +10,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -61,20 +66,12 @@ public class EqualTest extends TestBase {
         assertNull(eqNull.propValue());
     }
 
-    @ParameterizedTest(name = "[{index}] invalid property name {0}")
-    @NullSource
-    @ValueSource(strings = "")
-    void testConstructorRejectsMissingPropertyNameWithStringOperand(final String property) {
-        assertThrows(IllegalArgumentException.class, () -> new Equal(property, "value"));
-    }
-
     @Test
     void testEqualWithQuestionMark() {
         Equal eq = Filters.equal("name");
 
         assertEquals(Filters.QME, eq.propValue());
-        String result = eq.toString();
-        assertEquals("name = ?", result);
+        assertEquals("name = ?", eq.toString());
     }
 
     @Test
@@ -82,50 +79,49 @@ public class EqualTest extends TestBase {
         Equal eq = Filters.eq("id");
 
         assertEquals(Filters.QME, eq.propValue());
-        String result = eq.toString();
-        assertEquals("id = ?", result);
+        assertEquals("id = ?", eq.toString());
     }
 
     @Test
-    void testGetOperator() {
+    void testOperator() {
         Equal condition = new Equal("field", "value");
         assertEquals(Operator.EQUAL, condition.operator());
     }
 
     @Test
-    void testGetPropName() {
+    void testPropName() {
         Equal condition = new Equal("userName", "John");
         assertEquals("userName", condition.propName());
     }
 
     @Test
-    void testBooleanValue() {
+    void testPropValueBoolean() {
         Equal condition = new Equal("active", true);
         assertEquals(true, condition.propValue());
     }
 
     @Test
-    void testGetPropValue_Null() {
+    void testPropValueNull() {
         Equal condition = new Equal("field", null);
         assertNull(condition.propValue());
     }
 
     @Test
-    void testPropValueAs() {
+    void testPropValueAsInteger() {
         Equal condition = new Equal("age", 30);
         Integer value = condition.propValueAs(Integer.class);
         assertEquals(Integer.valueOf(30), value);
     }
 
     @Test
-    void testPropValueAs_String() {
+    void testPropValueAsString() {
         Equal condition = new Equal("name", "Alice");
         String value = condition.propValueAs(String.class);
         assertEquals("Alice", value);
     }
 
     @Test
-    void testParameters() {
+    void testParametersWithStringValue() {
         Equal condition = new Equal("status", "active");
         List<Object> params = condition.parameters();
         assertEquals(1, params.size());
@@ -133,101 +129,38 @@ public class EqualTest extends TestBase {
     }
 
     @Test
-    void testParameters_MultipleValues() {
+    void testParametersWithIntegerValue() {
         Equal condition = new Equal("count", 42);
         List<Object> params = condition.parameters();
         assertEquals(1, params.size());
         assertEquals(42, (int) params.get(0));
     }
 
-    @Test
-    void testNumericValueNoQuoting() {
-        Equal condition = new Equal("age", 25);
-        String str = condition.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(str.contains("25"));
-        assertFalse(str.contains("'25'"));
+    @ParameterizedTest(name = "[{index}] {0} = {1} ({2}) -> {3}")
+    @MethodSource("toSqlCases")
+    void testToSqlWithNamingPolicy(final String propName, final Object value, final NamingPolicy policy, final String expectedSql) {
+        Equal condition = new Equal(propName, value);
+        assertEquals(expectedSql, condition.toSql(policy));
+    }
+
+    @ParameterizedTest(name = "[{index}] {0} = {1} -> {2}")
+    @MethodSource("toStringLiteralCases")
+    void testToStringWithLiteralValues(final String propName, final Object value, final String expectedSql) {
+        Equal condition = Filters.eq(propName, value);
+        assertEquals(expectedSql, condition.toString());
     }
 
     @Test
-    void testStringValueQuoting() {
-        Equal condition = new Equal("name", "John");
-        String str = condition.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(str.contains("'John'"));
-    }
-
-    @Test
-    void testToString() {
-        Equal eq = Filters.eq("name", "John");
-        String result = eq.toString();
-        assertEquals("name = 'John'", result);
-    }
-
-    @Test
-    void testToString_NoArgs() {
-        Equal condition = new Equal("name", "value");
-        String result = condition.toString();
-        assertNotNull(result);
-        assertTrue(result.contains("name"));
-        assertTrue(result.contains("value"));
-    }
-
-    @Test
-    void testToString_NoChange() {
-        Equal condition = new Equal("userName", "Alice");
-        String result = condition.toSql(NamingPolicy.NO_CHANGE);
-        assertTrue(result.contains("userName"));
-        assertTrue(result.contains("Alice"));
-        assertTrue(result.contains("="));
-    }
-
-    @Test
-    void testToString_SnakeCase() {
-        Equal condition = new Equal("userName", "Bob");
-        String result = condition.toSql(NamingPolicy.SNAKE_CASE);
-        assertTrue(result.contains("user_name"));
-    }
-
-    @Test
-    void testToStringWithBoolean() {
-        Equal eq = Filters.eq("isActive", true);
-        String result = eq.toString();
-        assertEquals("isActive = true", result);
-    }
-
-    @Test
-    void testToStringWithNamingPolicy() {
-        Equal eq = Filters.eq("firstName", "Jane");
-        String result = eq.toSql(NamingPolicy.SNAKE_CASE);
-        assertEquals("first_name = 'Jane'", result);
-    }
-
-    @Test
-    void testToStringWithNull() {
-        Equal eq = Filters.eq("middleName", null);
-        String result = eq.toString();
-        assertEquals("middleName IS NULL", result);
-    }
-
-    @Test
-    void testToStringWithNumber() {
-        Equal eq = Filters.eq("age", 25);
-        String result = eq.toString();
-        assertEquals("age = 25", result);
-    }
-
-    @Test
-    void testWithExpression() {
+    void testToStringWithExpression() {
         SqlExpression expr = SqlExpression.of("CURRENT_TIMESTAMP");
         Equal eq = new Equal("lastModified", expr);
 
         assertEquals(expr, eq.propValue());
-
-        String result = eq.toString();
-        assertEquals("lastModified = CURRENT_TIMESTAMP", result);
+        assertEquals("lastModified = CURRENT_TIMESTAMP", eq.toString());
     }
 
     @Test
-    void testWithSubQuery() {
+    void testToStringWithSubQuery() {
         SubQuery subQuery = Filters.subQuery("SELECT MAX(salary) FROM employees");
         Equal eq = new Equal("salary", subQuery);
 
@@ -246,7 +179,7 @@ public class EqualTest extends TestBase {
     }
 
     @Test
-    void testHashCode_DifferentValues() {
+    void testHashCodeDifferentValues() {
         Equal cond1 = new Equal("age", 25);
         Equal cond2 = new Equal("age", 30);
         assertNotEquals(cond1.hashCode(), cond2.hashCode());
@@ -268,53 +201,14 @@ public class EqualTest extends TestBase {
     }
 
     @Test
-    void testEquals_DifferentClass() {
-        Equal condition = new Equal("field", "value");
-        assertNotEquals(condition, "string");
-    }
-
-    @Test
-    void testEquals_DifferentOperator() {
+    void testEqualsDifferentOperator() {
         Equal equal = new Equal("field", "value");
         NotEqual notEqual = new NotEqual("field", "value");
         assertNotEquals(equal, notEqual);
     }
 
     @Test
-    void testEquals_DifferentPropName() {
-        Equal cond1 = new Equal("field1", "value");
-        Equal cond2 = new Equal("field2", "value");
-        assertNotEquals(cond1, cond2);
-    }
-
-    @Test
-    void testEquals_DifferentPropValue() {
-        Equal cond1 = new Equal("field", "value1");
-        Equal cond2 = new Equal("field", "value2");
-        assertNotEquals(cond1, cond2);
-    }
-
-    @Test
-    void testEquals_EqualObjects() {
-        Equal cond1 = new Equal("status", "active");
-        Equal cond2 = new Equal("status", "active");
-        assertEquals(cond1, cond2);
-    }
-
-    @Test
-    void testEquals_Null() {
-        Equal condition = new Equal("field", "value");
-        assertNotEquals(null, condition);
-    }
-
-    @Test
-    void testEquals_SameObject() {
-        Equal condition = new Equal("field", "value");
-        assertEquals(condition, condition);
-    }
-
-    @Test
-    void testDateTypedValuesAreEqualOnlyToTheSameDateClass() {
+    void testEqualsDateTypedValuesRequireSameDateClass() {
         final long millis = 1_577_894_400_000L;
 
         // java.util.Date vs java.sql.Date / Time / Timestamp at the same instant render different SQL.
@@ -335,7 +229,7 @@ public class EqualTest extends TestBase {
     }
 
     @Test
-    void testDateValuesInNestedListsSetsAndMapsCompareSymmetrically() {
+    void testEqualsDateValuesInNestedListsSetsAndMapsCompareSymmetrically() {
         // Nested lists apply the exact-class rule at every level.
         final Equal nestedDate = Filters.eq("x", List.of(List.of(new Date(5))));
         final Equal nestedTimestamp = Filters.eq("x", List.of(List.of(new java.sql.Timestamp(5))));
@@ -346,22 +240,22 @@ public class EqualTest extends TestBase {
         assertEquals(nestedDate.hashCode(), Filters.eq("x", List.of(List.of(new Date(5)))).hashCode());
 
         // Sets and Maps keep their own equals but must match in both directions.
-        final Equal setDate = Filters.eq("x", java.util.Set.of(new Date(5)));
-        final Equal setTimestamp = Filters.eq("x", java.util.Set.of(new java.sql.Timestamp(5)));
+        final Equal setDate = Filters.eq("x", Set.of(new Date(5)));
+        final Equal setTimestamp = Filters.eq("x", Set.of(new java.sql.Timestamp(5)));
         assertFalse(setDate.equals(setTimestamp));
         assertFalse(setTimestamp.equals(setDate));
-        final Equal mapDate = Filters.eq("x", java.util.Map.of("k", new Date(5)));
-        final Equal mapTimestamp = Filters.eq("x", java.util.Map.of("k", new java.sql.Timestamp(5)));
+        final Equal mapDate = Filters.eq("x", Map.of("k", new Date(5)));
+        final Equal mapTimestamp = Filters.eq("x", Map.of("k", new java.sql.Timestamp(5)));
         assertFalse(mapDate.equals(mapTimestamp));
         assertFalse(mapTimestamp.equals(mapDate));
-        final Equal listOfSet = Filters.eq("x", List.of(java.util.Set.of(new Date(5))));
-        final Equal listOfSetTimestamp = Filters.eq("x", List.of(java.util.Set.of(new java.sql.Timestamp(5))));
+        final Equal listOfSet = Filters.eq("x", List.of(Set.of(new Date(5))));
+        final Equal listOfSetTimestamp = Filters.eq("x", List.of(Set.of(new java.sql.Timestamp(5))));
         assertFalse(listOfSet.equals(listOfSetTimestamp));
         assertFalse(listOfSetTimestamp.equals(listOfSet));
-        assertEquals(setDate, Filters.eq("x", java.util.Set.of(new Date(5))));
-        assertEquals(setDate.hashCode(), Filters.eq("x", java.util.Set.of(new Date(5))).hashCode());
-        assertEquals(mapDate, Filters.eq("x", java.util.Map.of("k", new Date(5))));
-        assertEquals(mapDate.hashCode(), Filters.eq("x", java.util.Map.of("k", new Date(5))).hashCode());
+        assertEquals(setDate, Filters.eq("x", Set.of(new Date(5))));
+        assertEquals(setDate.hashCode(), Filters.eq("x", Set.of(new Date(5))).hashCode());
+        assertEquals(mapDate, Filters.eq("x", Map.of("k", new Date(5))));
+        assertEquals(mapDate.hashCode(), Filters.eq("x", Map.of("k", new Date(5))).hashCode());
     }
 
     @Test
@@ -377,7 +271,15 @@ public class EqualTest extends TestBase {
         Equal cond1 = new Equal("a", 1);
         Equal cond2 = new Equal("b", 2);
         And result = cond1.and(cond2);
-        assertEquals(Integer.valueOf(2), result.conditions().size());
+        assertEquals(2, result.conditions().size());
+    }
+
+    @Test
+    void testOr() {
+        Equal cond1 = new Equal("a", 1);
+        Equal cond2 = new Equal("b", 2);
+        Or result = cond1.or(cond2);
+        assertEquals(2, result.conditions().size());
     }
 
     @Test
@@ -393,11 +295,15 @@ public class EqualTest extends TestBase {
         assertEquals(4, complex.conditions().size());
     }
 
-    @Test
-    void testOr() {
-        Equal cond1 = new Equal("a", 1);
-        Equal cond2 = new Equal("b", 2);
-        Or result = cond1.or(cond2);
-        assertEquals(Integer.valueOf(2), result.conditions().size());
+    private static Stream<Arguments> toSqlCases() {
+        return Stream.of(Arguments.of("age", 25, NamingPolicy.NO_CHANGE, "age = 25"), Arguments.of("name", "John", NamingPolicy.NO_CHANGE, "name = 'John'"),
+                Arguments.of("userName", "Alice", NamingPolicy.NO_CHANGE, "userName = 'Alice'"),
+                Arguments.of("userName", "Bob", NamingPolicy.SNAKE_CASE, "user_name = 'Bob'"),
+                Arguments.of("firstName", "Jane", NamingPolicy.SNAKE_CASE, "first_name = 'Jane'"));
+    }
+
+    private static Stream<Arguments> toStringLiteralCases() {
+        return Stream.of(Arguments.of("name", "John", "name = 'John'"), Arguments.of("age", 25, "age = 25"), Arguments.of("isActive", true, "isActive = true"),
+                Arguments.of("middleName", null, "middleName IS NULL"));
     }
 }

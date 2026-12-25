@@ -8,13 +8,18 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.Locale;
+
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import com.landawn.abacus.TestBase;
 import com.landawn.abacus.util.SK;
 
-public class SqlOperationTest extends TestBase {
+class SqlOperationTest extends TestBase {
     @Nested
     class EnumConstants {
         @Test
@@ -33,6 +38,7 @@ public class SqlOperationTest extends TestBase {
         void testEnumValues() {
             // Test that we have all expected values
             SqlOperation[] values = SqlOperation.values();
+            assertNotNull(values);
             assertEquals(17, values.length);
 
             // Verify all operations are present
@@ -118,28 +124,6 @@ public class SqlOperationTest extends TestBase {
         }
 
         @Test
-        void testGetName() {
-            // Test getName() for all operations
-            assertEquals("SELECT", SqlOperation.SELECT.sqlToken());
-            assertEquals("INSERT", SqlOperation.INSERT.sqlToken());
-            assertEquals("UPDATE", SqlOperation.UPDATE.sqlToken());
-            assertEquals("DELETE", SqlOperation.DELETE.sqlToken());
-            assertEquals("MERGE", SqlOperation.MERGE.sqlToken());
-            assertEquals("CREATE", SqlOperation.CREATE.sqlToken());
-            assertEquals("DROP", SqlOperation.DROP.sqlToken());
-            assertEquals("ALTER", SqlOperation.ALTER.sqlToken());
-            assertEquals("SHOW", SqlOperation.SHOW.sqlToken());
-            assertEquals("DESCRIBE", SqlOperation.DESCRIBE.sqlToken());
-            assertEquals("USE", SqlOperation.USE.sqlToken());
-            assertEquals("RENAME", SqlOperation.RENAME.sqlToken());
-            assertEquals(SK.BEGIN_TRANSACTION, SqlOperation.BEGIN_TRANSACTION.sqlToken());
-            assertEquals("COMMIT", SqlOperation.COMMIT.sqlToken());
-            assertEquals("ROLLBACK", SqlOperation.ROLLBACK.sqlToken());
-            assertEquals("CALL", SqlOperation.CALL.sqlToken());
-            assertEquals("UNKNOWN", SqlOperation.UNKNOWN.sqlToken());
-        }
-
-        @Test
         void testName() {
             // Test name() method returns the enum constant name
             assertEquals("SELECT", SqlOperation.SELECT.name());
@@ -192,25 +176,6 @@ public class SqlOperationTest extends TestBase {
 
         @Test
         void testValueOf() {
-            assertEquals(SqlOperation.SELECT, SqlOperation.valueOf("SELECT"));
-            assertEquals(SqlOperation.INSERT, SqlOperation.valueOf("INSERT"));
-            assertEquals(SqlOperation.UPDATE, SqlOperation.valueOf("UPDATE"));
-            assertEquals(SqlOperation.DELETE, SqlOperation.valueOf("DELETE"));
-            assertEquals(SqlOperation.UNKNOWN, SqlOperation.valueOf("UNKNOWN"));
-        }
-
-        @Test
-        void testValues() {
-            SqlOperation[] values = SqlOperation.values();
-            assertNotNull(values);
-            assertEquals(17, values.length);
-        }
-    }
-
-    @Nested
-    class Of {
-        @Test
-        void testGetOperation() {
             // Test all valid operations
             assertEquals(SqlOperation.SELECT, SqlOperation.valueOf("SELECT"));
             assertEquals(SqlOperation.INSERT, SqlOperation.valueOf("INSERT"));
@@ -241,40 +206,12 @@ public class SqlOperationTest extends TestBase {
             assertThrows(IllegalArgumentException.class, () -> SqlOperation.valueOf(""));
             assertThrows(NullPointerException.class, () -> SqlOperation.valueOf(null));
         }
+    }
 
+    @Nested
+    class Of {
         @Test
-        void testLookupExamples() {
-            SqlOperation selectOp = SqlOperation.of("SELECT");
-            assertEquals(SqlOperation.SELECT, selectOp);
-            SqlOperation insertOp = SqlOperation.of("INSERT");
-            assertEquals(SqlOperation.INSERT, insertOp);
-            SqlOperation mergeOp = SqlOperation.of("MERGE");
-            assertEquals(SqlOperation.MERGE, mergeOp);
-            SqlOperation unknownOp = SqlOperation.of("TRUNCATE");
-            assertNull(unknownOp);
-        }
-
-        @Test
-        void testOf_InvalidOperation() {
-            assertNull(SqlOperation.of("INVALID"));
-            assertNull(SqlOperation.of("TRUNCATE"));
-            assertNull(SqlOperation.of(""));
-            assertNull(SqlOperation.of(" "));
-            assertNull(SqlOperation.of(" SELECT"));
-            assertNull(SqlOperation.of("SELECT "));
-            assertEquals(SqlOperation.SELECT, SqlOperation.of("select"));
-            assertEquals(SqlOperation.SELECT, SqlOperation.of("Select"));
-            assertEquals(SqlOperation.BEGIN_TRANSACTION, SqlOperation.of("Begin Transaction"));
-            assertEquals(SqlOperation.BEGIN_TRANSACTION, SqlOperation.of("begin_transaction"));
-        }
-
-        @Test
-        void testOf_NullInput() {
-            assertNull(SqlOperation.of(null));
-        }
-
-        @Test
-        void testOf_ValidOperations() {
+        void testOfValidOperations() {
             assertEquals(SqlOperation.SELECT, SqlOperation.of("SELECT"));
             assertEquals(SqlOperation.INSERT, SqlOperation.of("INSERT"));
             assertEquals(SqlOperation.UPDATE, SqlOperation.of("UPDATE"));
@@ -295,17 +232,28 @@ public class SqlOperationTest extends TestBase {
             assertEquals(SqlOperation.UNKNOWN, SqlOperation.of("UNKNOWN"));
         }
 
+        @ParameterizedTest(name = "of({0}) = null")
+        @NullAndEmptySource
+        @ValueSource(strings = { "INVALID", "TRUNCATE", " ", " SELECT", "SELECT " })
+        void testOfUnrecognizedAndNullInputs(final String input) {
+            assertNull(SqlOperation.of(input));
+        }
+
         @Test
         void testOfCaseInsensitiveHitsAndLowercaseMisses() {
             for (final SqlOperation op : SqlOperation.values()) {
                 assertSame(op, SqlOperation.of(op.sqlToken()));
-                assertSame(op, SqlOperation.of(op.sqlToken().toLowerCase(java.util.Locale.ROOT)));
+                assertSame(op, SqlOperation.of(op.sqlToken().toLowerCase(Locale.ROOT)));
                 assertSame(op, SqlOperation.of(op.name()));
-                assertSame(op, SqlOperation.of(op.name().toLowerCase(java.util.Locale.ROOT)));
+                assertSame(op, SqlOperation.of(op.name().toLowerCase(Locale.ROOT)));
             }
 
+            assertSame(SqlOperation.SELECT, SqlOperation.of("select"));
+            assertSame(SqlOperation.SELECT, SqlOperation.of("Select"));
             assertSame(SqlOperation.SELECT, SqlOperation.of("SeLeCt"));
             assertSame(SqlOperation.UPDATE, SqlOperation.of("uPdAtE"));
+            assertSame(SqlOperation.BEGIN_TRANSACTION, SqlOperation.of("Begin Transaction"));
+            assertSame(SqlOperation.BEGIN_TRANSACTION, SqlOperation.of("begin_transaction"));
             assertSame(SqlOperation.BEGIN_TRANSACTION, SqlOperation.of("bEgIn TrAnSaCtIoN"));
             assertSame(SqlOperation.BEGIN_TRANSACTION, SqlOperation.of("BeGiN_tRaNsAcTiOn"));
             assertSame(SqlOperation.UNKNOWN, SqlOperation.of("uNkNoWn"));
@@ -327,7 +275,7 @@ public class SqlOperationTest extends TestBase {
             for (final SqlOperation op : SqlOperation.values()) {
                 for (final String key : new String[] { op.sqlToken(), op.name() }) {
                     assertSame(op, SqlOperation.of(key), key);
-                    assertSame(op, SqlOperation.of(key.toLowerCase(java.util.Locale.ROOT)), key);
+                    assertSame(op, SqlOperation.of(key.toLowerCase(Locale.ROOT)), key);
                     assertSame(op, SqlOperation.of(Character.toLowerCase(key.charAt(0)) + key.substring(1)), key);
                     min = Math.min(min, key.length());
                     max = Math.max(max, key.length());
@@ -348,30 +296,11 @@ public class SqlOperationTest extends TestBase {
         }
 
         @Test
-        void testOperationMapConsistency() {
-            // Test that all enum values can be retrieved by their name through getOperation
-            for (SqlOperation op : SqlOperation.values()) {
-                assertEquals(op, SqlOperation.of(op.sqlToken()));
-            }
-
-            // Test that getName() returns the expected value used in getOperation()
-            assertEquals("SELECT", SqlOperation.SELECT.sqlToken());
-            assertEquals("INSERT", SqlOperation.INSERT.sqlToken());
-            assertEquals("UPDATE", SqlOperation.UPDATE.sqlToken());
-            assertEquals("DELETE", SqlOperation.DELETE.sqlToken());
-            assertEquals("MERGE", SqlOperation.MERGE.sqlToken());
-            assertEquals("CREATE", SqlOperation.CREATE.sqlToken());
-            assertEquals("DROP", SqlOperation.DROP.sqlToken());
-            assertEquals("ALTER", SqlOperation.ALTER.sqlToken());
-            assertEquals("SHOW", SqlOperation.SHOW.sqlToken());
-            assertEquals("DESCRIBE", SqlOperation.DESCRIBE.sqlToken());
-            assertEquals("USE", SqlOperation.USE.sqlToken());
-            assertEquals("RENAME", SqlOperation.RENAME.sqlToken());
-            assertEquals(SK.BEGIN_TRANSACTION, SqlOperation.BEGIN_TRANSACTION.sqlToken());
-            assertEquals("COMMIT", SqlOperation.COMMIT.sqlToken());
-            assertEquals("ROLLBACK", SqlOperation.ROLLBACK.sqlToken());
-            assertEquals("CALL", SqlOperation.CALL.sqlToken());
-            assertEquals("UNKNOWN", SqlOperation.UNKNOWN.sqlToken());
+        void testOfFromFirstSqlKeyword() {
+            String sql = "SELECT * FROM users";
+            String firstWord = sql.trim().split("\\s+")[0].toUpperCase(Locale.ROOT);
+            SqlOperation op = SqlOperation.of(firstWord);
+            assertEquals(SqlOperation.SELECT, op);
         }
     }
 
@@ -388,15 +317,7 @@ public class SqlOperationTest extends TestBase {
     @Nested
     class SqlToken {
         @Test
-        void testOperationLookupExample() {
-            String sql = "SELECT * FROM users";
-            String firstWord = sql.trim().split("\\s+")[0].toUpperCase();
-            SqlOperation op = SqlOperation.of(firstWord);
-            assertEquals(SqlOperation.SELECT, op);
-        }
-
-        @Test
-        void testSqlText() {
+        void testSqlToken() {
             assertEquals("SELECT", SqlOperation.SELECT.sqlToken());
             assertEquals("INSERT", SqlOperation.INSERT.sqlToken());
             assertEquals("UPDATE", SqlOperation.UPDATE.sqlToken());
@@ -410,20 +331,11 @@ public class SqlOperationTest extends TestBase {
             assertEquals("USE", SqlOperation.USE.sqlToken());
             assertEquals("RENAME", SqlOperation.RENAME.sqlToken());
             assertEquals("BEGIN TRANSACTION", SqlOperation.BEGIN_TRANSACTION.sqlToken());
+            assertEquals(SK.BEGIN_TRANSACTION, SqlOperation.BEGIN_TRANSACTION.sqlToken());
             assertEquals("COMMIT", SqlOperation.COMMIT.sqlToken());
             assertEquals("ROLLBACK", SqlOperation.ROLLBACK.sqlToken());
             assertEquals("CALL", SqlOperation.CALL.sqlToken());
             assertEquals("UNKNOWN", SqlOperation.UNKNOWN.sqlToken());
-        }
-
-        @Test
-        void testTokenExamples() {
-            SqlOperation op = SqlOperation.SELECT;
-            String sqlKeyword = op.sqlToken();
-            assertEquals("SELECT", sqlKeyword);
-            SqlOperation txOp = SqlOperation.BEGIN_TRANSACTION;
-            String txText = txOp.sqlToken();
-            assertEquals("BEGIN TRANSACTION", txText);
         }
     }
 
@@ -440,7 +352,7 @@ public class SqlOperationTest extends TestBase {
             assertEquals("DROP", SqlOperation.DROP.toString());
             assertEquals("ALTER", SqlOperation.ALTER.toString());
             assertEquals("SHOW", SqlOperation.SHOW.toString());
-            assertEquals("DESCRIBE", SqlOperation.DESCRIBE.sqlToken());
+            assertEquals("DESCRIBE", SqlOperation.DESCRIBE.toString());
             assertEquals("USE", SqlOperation.USE.toString());
             assertEquals("RENAME", SqlOperation.RENAME.toString());
             assertEquals("BEGIN TRANSACTION", SqlOperation.BEGIN_TRANSACTION.toString());
@@ -451,7 +363,7 @@ public class SqlOperationTest extends TestBase {
         }
 
         @Test
-        void testToStringMatchesSqlText() {
+        void testToStringMatchesSqlToken() {
             for (SqlOperation op : SqlOperation.values()) {
                 assertEquals(op.sqlToken(), op.toString());
             }
